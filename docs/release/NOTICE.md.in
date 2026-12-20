@@ -11,7 +11,7 @@
 | `COPYING` | GNU General Public License version 2 の全文 | — |
 
 ## 著作権表示
-- px4_drv: Copyright (c) 2018-2021 nns779、および上流リポジトリの履歴に記載の貢献者。各ソースファイルの著作権表示をそのまま残しています。
+- px4_drv: 各ソースファイルの著作権表示（nns779 ほか、ファイルごとに記載の著作権者）と、上流リポジトリの履歴に記載の貢献者。著作権表示はすべてそのまま残しています。
 - synology-make-px4_drv: Copyright (c) collelog、および fetburner/synology-make-px4_drv の貢献者。
 
 ## 変更内容
