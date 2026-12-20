@@ -44,7 +44,7 @@ build-info.json
 ### 固定している入力
 | 入力 | 既定値 | 上書き方法 |
 | --- | --- | --- |
-| px4_drv のソース | [tsukumijima/px4_drv](https://github.com/tsukumijima/px4_drv) のコミット `3b3c5bedf0eefd87885e1c511ede20057f86130a`（v0.7.2）。tarball の SHA-256 も照合します | `PX4DRV_REF`（40 桁のコミット SHA のみ）、`PX4DRV_SHA256` |
+| px4_drv のソース | [tsukumijima/px4_drv](https://github.com/tsukumijima/px4_drv) のコミット `3b3c5bedf0eefd87885e1c511ede20057f86130a`（v0.7.2）。git でこのコミットを取得するため、内容はコミット SHA で検査されます | `PX4DRV_REF`（40 桁のコミット SHA のみ） |
 | 親イメージ（7.2-geminilake） | `collelog/dsmpkg-env:7.2-geminilake` と `collelog/dsmpkg-env:base-ubuntu` を digest で固定 | `--build-arg TOOLKIT_IMAGE=...`、`--build-arg BASE_IMAGE=...` |
 | ファームウェア抽出元 | PLEX 公式の `pxw3u4_BDA_ver1x64.zip` | `PLEX_ZIP_URL`、`PLEX_ZIP_SHA256` |
 
@@ -55,14 +55,13 @@ build-info.json
 ```
 docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSHA] -f 7.2-geminilake.Dockerfile .
 ```
-またはビルド済みイメージに対して `docker run -e PX4DRV_REF=[コミットSHA] -e PX4DRV_SHA256=[tarballのSHA-256] ...` と指定します。
-`PX4DRV_SHA256` を指定しない場合は警告を出し、実際の値を `build-info.json` に記録します。
+またはビルド済みイメージに対して `docker run -e PX4DRV_REF=[コミットSHA] ...` と指定します。
 
 ### build-info.json
 次の情報を JSON で記録します。
 - DSM バージョン、プラットフォーム、親イメージ（Toolkit）の識別子
 - カーネルリリース、カーネルビルドツリーのパス、クロスコンパイラの版
-- このリポジトリと px4_drv のコミット SHA、取得した tarball の SHA-256
+- このリポジトリと px4_drv のコミット SHA、px4_drv のツリー SHA
 - ファームウェア抽出元の URL と SHA-256、fwtool が照合したドライバ名
 - `px4_drv.ko` の vermagic と SHA-256、`it930x-firmware.bin` の SHA-256
 
