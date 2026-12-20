@@ -78,7 +78,7 @@ echo $?
 
 CI は GitHub Actions で各 DSM 向けにビルドし、ビルドに使ったカーネルの情報と照合します（下記「CI でのモジュール検査」）。
 CI の結果は、実機でモジュールを読み込めることや受信品質を保証しません。
-実機での確認は [#4](https://github.com/fetburner/synology-make-px4_drv/issues/4) で行います。
+実機での確認は [#4](https://github.com/fetburner/synology-make-px4_drv/issues/4) で行います。手順は [docs/hardware-check.md](docs/hardware-check.md) にあります。
 
 
 ## ファームウェアの用意

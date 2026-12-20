@@ -27,6 +27,8 @@ jobs:
         run: bash tests/test_check_no_firmware.sh
       - name: module check tests
         run: python3 -I tests/test_check_module.py
+      - name: TS check tests
+        run: python3 -I tests/test_ts_check.py
 
   # PLEX のドライバを使わずに px4_drv.ko だけをビルドする
   module-7_2-geminilake:
