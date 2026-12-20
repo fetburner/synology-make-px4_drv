@@ -51,6 +51,10 @@ build-info.json
 ファームウェア抽出元は、fwtool がサイズと CRC32 で既知の PX-W3U4 用ドライバと照合し、抽出結果の CRC32 も検査します。
 `PLEX_ZIP_SHA256` を指定すると ZIP 自体の SHA-256 も照合します。
 
+> [!WARNING]
+> 既定の `PLEX_ZIP_URL` は 2026-12-20 時点で 404 を返します。ダウンロードに失敗した時点でビルドは非ゼロで終了します。
+> ファームウェア抽出をモジュールのビルドから分離する対応は [#5](https://github.com/fetburner/synology-make-px4_drv/issues/5) で行います。
+
 ### 比較用に別のドライバでビルドする
 ```
 docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSHA] -f 7.2-geminilake.Dockerfile .

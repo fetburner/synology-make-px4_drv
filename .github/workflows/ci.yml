@@ -5,11 +5,6 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
-    inputs:
-      px4drv_ref:
-        description: "比較用の tsukumijima/px4_drv コミット SHA（空なら既定値）"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -23,35 +18,3 @@ jobs:
         run: shellcheck syno_make_px4_drv.sh tests/test_syno_make_px4_drv.sh
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
-
-  build-7_2-geminilake:
-    needs: script-tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: docker build
-        run: |
-          docker build -f 7.2-geminilake.Dockerfile \
-            --build-arg REPO_SHA="${GITHUB_SHA}" \
-            --build-arg PX4DRV_REF="${PX4DRV_REF_INPUT}" \
-            -t syno-make-px4_drv:7.2-geminilake .
-        env:
-          PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
-      - name: build px4_drv.ko
-        run: |
-          mkdir -p out
-          docker run --rm -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" syno-make-px4_drv:7.2-geminilake
-      - name: check outputs
-        run: |
-          set -euo pipefail
-          ls -l out
-          test -s out/px4_drv.ko
-          test -s out/it930x-firmware.bin
-          python3 -m json.tool out/build-info.json
-          file out/px4_drv.ko
-          sha256sum out/px4_drv.ko
-      # ファームウェアは再配布許諾が未確認のため artifact に含めない
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build-info-7.2-geminilake
-          path: out/build-info.json
