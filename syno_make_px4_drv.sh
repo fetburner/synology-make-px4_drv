@@ -33,6 +33,9 @@ readonly DEFAULT_PX4DRV_REF="3b3c5bedf0eefd87885e1c511ede20057f86130a"
 PX4DRV_REPO="${PX4DRV_REPO:-tsukumijima/px4_drv}"
 PX4DRV_URL="${PX4DRV_URL:-https://github.com/${PX4DRV_REPO}.git}"
 PX4DRV_REF="${PX4DRV_REF:-${DEFAULT_PX4DRV_REF}}"
+# 配布したソース一式から再ビルドするときは、取得の代わりにこのディレクトリのソースを使う。
+# ディレクトリの UPSTREAM_COMMIT に書かれたコミットが PX4DRV_REF と一致する必要がある。
+PX4DRV_SRC_DIR="${PX4DRV_SRC_DIR:-}"
 
 # ファームウェアの抽出元。PLEX 公式サイトから利用条件に従って入手したドライバの
 # ZIP または .sys を利用者が指定する（このリポジトリは取得も配布もしない）。
@@ -176,13 +179,28 @@ fi
 # 出力先と同じファイルシステム上に作り、最後の mv を rename で済ませる
 STAGE_DIR="$(mktemp -d "${OUTPUT_DIR}/.stage.XXXXXX")"
 
-step "fetch px4_drv ${PX4DRV_REPO}@${PX4DRV_REF}"
-git init -q "${WORK_DIR}/px4_drv"
-git -C "${WORK_DIR}/px4_drv" fetch -q --depth 1 "${PX4DRV_URL}" "${PX4DRV_REF}"
-git -C "${WORK_DIR}/px4_drv" -c advice.detachedHead=false checkout -q FETCH_HEAD
-px4drv_commit="$(git -C "${WORK_DIR}/px4_drv" rev-parse HEAD)"
-[ "${px4drv_commit}" = "${PX4DRV_REF}" ] || die "fetched commit ${px4drv_commit} differs from ${PX4DRV_REF}"
-px4drv_tree="$(git -C "${WORK_DIR}/px4_drv" rev-parse 'HEAD^{tree}')"
+if [ -n "${PX4DRV_SRC_DIR}" ]; then
+	step "use px4_drv source in ${PX4DRV_SRC_DIR}"
+	[ -s "${PX4DRV_SRC_DIR}/UPSTREAM_COMMIT" ] || die "UPSTREAM_COMMIT not found in ${PX4DRV_SRC_DIR}"
+	px4drv_commit="$(tr -d '[:space:]' < "${PX4DRV_SRC_DIR}/UPSTREAM_COMMIT")"
+	[ "${px4drv_commit}" = "${PX4DRV_REF}" ] || die "source directory is ${px4drv_commit}, expected ${PX4DRV_REF}"
+	mkdir -p -- "${WORK_DIR}/px4_drv"
+	cp -R -- "${PX4DRV_SRC_DIR}/." "${WORK_DIR}/px4_drv/"
+	# ディレクトリの内容を git のツリー SHA で記録する（上流のツリーの一部なので値は異なる）
+	git -C "${WORK_DIR}/px4_drv" init -q
+	git -C "${WORK_DIR}/px4_drv" add -A
+	px4drv_tree="$(git -C "${WORK_DIR}/px4_drv" write-tree)"
+	px4drv_source="directory"
+else
+	step "fetch px4_drv ${PX4DRV_REPO}@${PX4DRV_REF}"
+	git init -q "${WORK_DIR}/px4_drv"
+	git -C "${WORK_DIR}/px4_drv" fetch -q --depth 1 "${PX4DRV_URL}" "${PX4DRV_REF}"
+	git -C "${WORK_DIR}/px4_drv" -c advice.detachedHead=false checkout -q FETCH_HEAD
+	px4drv_commit="$(git -C "${WORK_DIR}/px4_drv" rev-parse HEAD)"
+	[ "${px4drv_commit}" = "${PX4DRV_REF}" ] || die "fetched commit ${px4drv_commit} differs from ${PX4DRV_REF}"
+	px4drv_tree="$(git -C "${WORK_DIR}/px4_drv" rev-parse 'HEAD^{tree}')"
+	px4drv_source="git"
+fi
 for d in driver include fwtool; do
 	[ -d "${WORK_DIR}/px4_drv/${d}" ] || die "px4_drv source is missing '${d}/'"
 done
@@ -192,7 +210,8 @@ px4drv_json() {
   "px4_drv": {
     "repository": "$(json_escape "${PX4DRV_REPO}")",
     "commit": "${px4drv_commit}",
-    "tree": "${px4drv_tree}"
+    "tree": "${px4drv_tree}",
+    "source": "${px4drv_source}"
   },
 EOF
 }

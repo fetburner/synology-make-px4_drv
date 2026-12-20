@@ -1,0 +1,26 @@
+# ソース一式からの再ビルド（@RELEASE@）
+
+Release の `px4_drv-dsm<DSM>-<プラットフォーム>.ko` は、このソース一式から次の手順で作られています。
+x86_64 の Linux と Docker が必要です。Synology 公式の Toolkit をインターネットから取得します。
+
+```
+tar -xzf px4_drv-synology-@RELEASE@-source.tar.gz
+cd px4_drv-synology-@RELEASE@-source
+
+DSM=7.4          # 7.2, 7.3, 7.4
+PLATFORM=geminilake
+docker build -t px4drv-rebuild:${DSM}-${PLATFORM} \
+  --build-arg DSM_VER=${DSM} --build-arg PLATFORM=${PLATFORM} \
+  --build-arg REPO_SHA=@REPO_COMMIT@ --build-arg PX4DRV_REF=@PX4DRV_REF@ \
+  -f synology-make-px4_drv/Dockerfile synology-make-px4_drv
+
+mkdir -p out
+docker run --rm -e BUILD_MODE=module -e PX4DRV_SRC_DIR=/input/px4_drv \
+  -v "$PWD/px4_drv:/input/px4_drv:ro" -v "$PWD/out:/build_env/toolkit/results_file/px4_drv" \
+  px4drv-rebuild:${DSM}-${PLATFORM}
+```
+
+`out/build-info.json` の `artifacts.px4_drv.ko.vermagic` が、`build-info/build-info-dsm${DSM}-${PLATFORM}.json` の値と一致することを確かめてください。
+Toolkit のファイルは `synology-make-px4_drv/toolkit/SHA256SUMS` と照合され、異なる場合はビルドが止まります。
+
+`PX4DRV_SRC_DIR` を指定しない場合は、`@PX4DRV_REPO@` からコミット `@PX4DRV_REF@` を git で取得してビルドします。

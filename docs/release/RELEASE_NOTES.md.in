@@ -1,0 +1,43 @@
+Synology DSM 向けにビルドした px4_drv のカーネルモジュールです。
+
+## どのファイルを使うか
+DSM の **バージョン** と NAS の **プラットフォーム** に合うファイルを選びます。
+
+| ファイル | DSM | プラットフォーム | 主な機種 |
+| --- | --- | --- | --- |
+@TARGET_ROWS@
+
+- DSM のバージョンは「コントロールパネル > 情報センター」で、プラットフォームは [Synology のナレッジベース](https://kb.synology.com/ja-jp/DSM/tutorial/What_kind_of_CPU_does_my_NAS_have) で確認できます。geminilake と geminilakenk は別のプラットフォームです。
+- `build-info-*.json` に、ビルドに使ったカーネル（`kernel_release`）、vermagic、Toolkit、コンパイラ、px4_drv のコミットが記録されています。NAS の `uname -r` が `kernel_release` と一致することを確かめてください。
+
+## チェックサムの確認
+```
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+## ファームウェア
+ファームウェア（`it930x-firmware.bin`）は再配布の許諾を確認できていないため、このリリースには含めていません。
+PLEX 公式サイトからドライバを入手し、README の「ファームウェアの用意」に従って手元で抽出し、NAS の `/lib/firmware/` に置いてください。
+
+## 導入と元に戻す方法
+録画予約のない時間帯に、録画ソフトを止めてから行います。読み込みは強制しないでください。
+```
+sudo rmmod px4_drv                       # すでに読み込んでいる場合
+sudo insmod /volume1/[置き場所]/px4_drv-dsm[DSM]-[プラットフォーム].ko
+sudo dmesg | tail -n 50
+ls -l /dev/px4video*
+```
+元に戻すときは `rmmod px4_drv` のあと、以前のモジュールを `insmod` します。
+詳しい手順は [docs/hardware-check.md](https://github.com/@REPOSITORY@/blob/@TAG@/docs/hardware-check.md) にあります。
+
+## 確認状況
+| DSM | CI での検査 | 実機での確認 |
+| --- | --- | --- |
+@STATUS_ROWS@
+
+CI での検査は、ビルドに使ったカーネルの情報（kernel.release・.config・Module.symvers）との照合です。実機で読み込めることや受信品質は保証しません。
+実機での確認結果は [#4](https://github.com/@REPOSITORY@/issues/4) に記録します。
+
+## ソースコード
+`px4_drv-synology-@TAG@-source.tar.gz` が、各 `.ko` に対応するソース一式です（GPL version 2）。
+再ビルドの手順は中の `BUILD.md`、ライセンスと変更内容は `NOTICE.md` にあります。

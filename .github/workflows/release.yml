@@ -1,0 +1,166 @@
+name: Release
+
+# v で始まるタグを push すると、全対象をビルド・検査し、ソース一式からの再ビルドで照合したうえで
+# GitHub Release を公開する。PR と手動実行では同じ検査だけを行い、何も公開しない。
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLATFORM: geminilake
+  DSM_VERSIONS: "7.2 7.3 7.4"
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: release name
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then name="${GITHUB_REF_NAME}"; else name="dev-${GITHUB_SHA::7}"; fi
+          [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid release name: ${name}"; exit 1; }
+          echo "RELEASE_NAME=${name}" >> "${GITHUB_ENV}"
+      - name: tests
+        run: |
+          bash tests/test_syno_make_px4_drv.sh
+          bash tests/test_check_no_firmware.sh
+          python3 -I tests/test_check_module.py
+          bash tests/test_release.sh
+      - name: build and check modules
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for dsm in ${DSM_VERSIONS}; do
+            t="dsm${dsm}-${PLATFORM}"
+            img="syno-make-px4_drv:${dsm}-${PLATFORM}"
+            docker build -f Dockerfile --build-arg DSM_VER="${dsm}" --build-arg PLATFORM="${PLATFORM}" \
+              --build-arg REPO_SHA="${GITHUB_SHA}" -t "${img}" .
+            mkdir -p "out/${t}" "target/${t}"
+            docker run --rm -e BUILD_MODE=module -v "${PWD}/out/${t}:/build_env/toolkit/results_file/px4_drv" "${img}"
+            ksrc="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ksrc"])' "out/${t}/build-info.json")"
+            cid="$(docker create "${img}")"
+            docker cp "${cid}:/build_env${ksrc}/include/config/kernel.release" "target/${t}/kernel.release"
+            docker cp "${cid}:/build_env${ksrc}/.config" "target/${t}/.config"
+            docker cp "${cid}:/build_env${ksrc}/Module.symvers" "target/${t}/Module.symvers" || true
+            docker rm -f "${cid}" > /dev/null
+            python3 -I tools/check-module.py --ko "out/${t}/px4_drv.ko" --target "target/${t}" --dsm "${dsm}" \
+              --build-info "out/${t}/build-info.json" --json "out/${t}/module-check.json"
+            cp "out/${t}/px4_drv.ko" "dist/px4_drv-${t}.ko"
+            cp "out/${t}/build-info.json" "dist/build-info-${t}.json"
+            cp "out/${t}/module-check.json" "dist/module-check-${t}.json"
+          done
+      - name: source bundle and checksums
+        run: |
+          set -euo pipefail
+          ref="$(python3 -c 'import json,glob; print({json.load(open(f))["px4_drv"]["commit"] for f in glob.glob("dist/build-info-*.json")}.pop())')"
+          RELEASE_NAME="${RELEASE_NAME}" tools/make-source-bundle.sh \
+            "dist/px4_drv-synology-${RELEASE_NAME}-source.tar.gz" "${ref}" dist/build-info-*.json
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - name: check release contents
+        run: tools/check-release.sh dist
+      # 公開前に、配布するソース一式だけからクリーンにビルドし直して照合する
+      - name: rebuild from the source bundle
+        run: |
+          set -euo pipefail
+          rm -rf rebuild && mkdir rebuild
+          tar -xzf dist/px4_drv-synology-*-source.tar.gz -C rebuild
+          src="$(echo rebuild/px4_drv-synology-*-source)"
+          nocache=""
+          [ "${GITHUB_REF_TYPE}" = tag ] && nocache="--no-cache"
+          for dsm in ${DSM_VERSIONS}; do
+            t="dsm${dsm}-${PLATFORM}"
+            ref="$(cat "${src}/px4_drv/UPSTREAM_COMMIT")"
+            docker build ${nocache} -f "${src}/synology-make-px4_drv/Dockerfile" \
+              --build-arg DSM_VER="${dsm}" --build-arg PLATFORM="${PLATFORM}" \
+              --build-arg REPO_SHA="$(cat "${src}/synology-make-px4_drv/REPOSITORY_COMMIT")" \
+              --build-arg PX4DRV_REF="${ref}" -t "rebuild:${t}" "${src}/synology-make-px4_drv"
+            mkdir -p "rebuild-out/${t}"
+            docker run --rm -e BUILD_MODE=module -e PX4DRV_SRC_DIR=/input/px4_drv \
+              -v "${PWD}/${src}/px4_drv:/input/px4_drv:ro" \
+              -v "${PWD}/rebuild-out/${t}:/build_env/toolkit/results_file/px4_drv" "rebuild:${t}"
+            python3 -I - "dist/build-info-${t}.json" "rebuild-out/${t}/build-info.json" <<'PY'
+          import json, sys
+          a, b = (json.load(open(p)) for p in sys.argv[1:3])
+          ka, kb = a["artifacts"]["px4_drv.ko"], b["artifacts"]["px4_drv.ko"]
+          for key in ("dsm_version", "platform", "kernel_release", "compiler"):
+              assert a[key] == b[key], (key, a[key], b[key])
+          assert a["px4_drv"]["commit"] == b["px4_drv"]["commit"], "px4_drv commit"
+          assert ka["vermagic"] == kb["vermagic"], ("vermagic", ka["vermagic"], kb["vermagic"])
+          print(f"{a['dsm_version']}: vermagic matches ({ka['vermagic']!r}); "
+                f"SHA-256 {'identical' if ka['sha256'] == kb['sha256'] else 'differs (not bit-for-bit reproducible)'}")
+          PY
+          done
+      - name: release notes
+        run: |
+          set -euo pipefail
+          python3 -I - > release-notes.md <<'PY'
+          import glob, json, os
+          name, repo = os.environ["RELEASE_NAME"], os.environ["GITHUB_REPOSITORY"]
+          models = {"geminilake": "DS920+ など"}
+          rows, status = [], []
+          for f in sorted(glob.glob("dist/build-info-*.json")):
+              i = json.load(open(f))
+              t = f"dsm{i['dsm_version']}-{i['platform']}"
+              rows.append(f"| `px4_drv-{t}.ko` | {i['dsm_version']} | {i['platform']} | {models.get(i['platform'], '')} |")
+              c = json.load(open(f"dist/module-check-{t}.json"))
+              status.append(f"| {i['dsm_version']} | {'合格' if c['ok'] else '不合格'}（vermagic `{i['artifacts']['px4_drv.ko']['vermagic'].strip()}`） | 未確認 |")
+          text = open("docs/release/RELEASE_NOTES.md.in").read()
+          text = (text.replace("@TARGET_ROWS@", "\n".join(rows)).replace("@STATUS_ROWS@", "\n".join(status))
+                  .replace("@TAG@", name).replace("@REPOSITORY@", repo))
+          print(text)
+          PY
+          cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"
+          cp release-notes.md dist-notes.md
+      - name: final content check
+        run: tools/check-no-firmware.sh dist
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: release-dist
+          path: |
+            dist/
+            dist-notes.md
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build-and-verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+      - name: check release contents again
+        run: tools/check-release.sh dist
+      # 下書きで全ファイルを載せてから公開する。途中で失敗したら下書きを消し、バイナリだけが公開されないようにする
+      - name: create draft release with all assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes-file dist-notes.md dist/*
+          expected="$(find dist -maxdepth 1 -type f | wc -l)"
+          actual="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets | length')"
+          [ "${expected}" = "${actual}" ] || { echo "uploaded ${actual} of ${expected} assets"; exit 1; }
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false
+      - name: delete draft on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --yes
+          fi

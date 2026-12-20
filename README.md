@@ -69,6 +69,20 @@ echo $?
 `all` では、ファームウェアとモジュールの両方が成功した場合だけ出力先に置きます。
 
 
+## ビルド済みのモジュール（GitHub Releases）
+[Releases](https://github.com/fetburner/synology-make-px4_drv/releases) に、DSM とプラットフォームごとの `px4_drv-dsm<DSM>-<プラットフォーム>.ko` を置きます。
+ビルド環境を用意しなくても使えます。
+
+- 各 `.ko` には `build-info-*.json`（カーネル、vermagic、Toolkit、コンパイラ、px4_drv とこのリポジトリのコミット）と CI の検査結果 `module-check-*.json` が付きます。
+- `SHA256SUMS` でチェックサムを確認できます（`sha256sum -c SHA256SUMS --ignore-missing`）。
+- `px4_drv-synology-<タグ>-source.tar.gz` が、各 `.ko` に対応するソース一式（GPL version 2）です。再ビルドの手順は中の `BUILD.md` にあります。
+- ファームウェアは含めません。下記「ファームウェアの用意」に従って手元で抽出してください。
+- 導入と元に戻す手順はリリースノートと [docs/hardware-check.md](docs/hardware-check.md) にあります。
+
+リリースは `v` で始まるタグを push すると `.github/workflows/release.yml` が作ります。
+全対象のビルドとモジュール検査、配布物の検査（ソース一式の欠落や禁止ファイルの混入）、ソース一式だけからの再ビルドと vermagic の照合がすべて通った場合だけ、全ファイルをそろえて公開します。
+PR と手動実行では同じ検査だけを行い、公開はしません。
+
 ## 確認状況（geminilake）
 | DSM | CI でのビルド | 実機での確認 |
 | --- | --- | --- |
@@ -172,6 +186,7 @@ DSM ごとに `build-info.json` と検査結果 `module-check.json` を artifact
 ```
 python3 -I tools/check-module.py --ko px4_drv.ko --target [kernel.release と .config を置いたディレクトリ] --dsm 7.4 --build-info build-info.json
 python3 -I tests/test_check_module.py
+bash tests/test_release.sh
 ```
 
 ### 配布物の検査
