@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck syno_make_px4_drv.sh tests/test_syno_make_px4_drv.sh
+        run: shellcheck syno_make_px4_drv.sh tests/test_syno_make_px4_drv.sh toolkit/fetch-toolkit.sh
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
 
@@ -54,4 +54,50 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: build-info-7.2-geminilake
+          path: out/build-info.json
+
+  build-geminilake:
+    needs: script-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dsm: ["7.2", "7.3", "7.4"]
+    name: build ${{ matrix.dsm }}-geminilake (common Dockerfile)
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build
+        run: |
+          docker build -f Dockerfile \
+            --build-arg DSM_VER="${DSM}" --build-arg PLATFORM=geminilake \
+            --build-arg REPO_SHA="${GITHUB_SHA}" \
+            --build-arg PX4DRV_REF="${PX4DRV_REF_INPUT}" \
+            --build-arg TOOLKIT_ALLOW_UNPINNED=1 \
+            -t "syno-make-px4_drv:${DSM}-geminilake" .
+        env:
+          DSM: ${{ matrix.dsm }}
+          PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
+      - name: kernel build tree
+        run: |
+          docker run --rm --entrypoint /bin/sh "syno-make-px4_drv:${DSM}-geminilake" -c \
+            'ls /build_env/usr/local/; ls -d /build_env/usr/local/*/*/sys-root/usr/lib/modules/*; cat /build_env/usr/local/*/*/sys-root/usr/lib/modules/*/build/include/config/kernel.release 2>/dev/null || true; cat /build_env/toolkit/toolkit-files.sha256'
+        env:
+          DSM: ${{ matrix.dsm }}
+      - name: build px4_drv.ko
+        run: |
+          mkdir -p out
+          docker run --rm -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${DSM}-geminilake"
+        env:
+          DSM: ${{ matrix.dsm }}
+      - name: check outputs
+        run: |
+          set -euo pipefail
+          test -s out/px4_drv.ko
+          test -s out/it930x-firmware.bin
+          python3 -m json.tool out/build-info.json
+          file out/px4_drv.ko
+      # ファームウェアは再配布許諾が未確認のため artifact に含めない
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-info-${{ matrix.dsm }}-geminilake
           path: out/build-info.json

@@ -123,11 +123,12 @@ run_case() {
 		echo stale-fw > "${OUT}/it930x-firmware.bin"
 		echo '{"stale":true}' > "${OUT}/build-info.json"
 	fi
+	printf '%s  %s\n' aaaa base_env-7.2.txz bbbb ds.geminilake-7.2.dev.txz > "${CASE_DIR}/toolkit-files.sha256"
 	local tar_sha
 	tar_sha="$(sha256sum "${TMP_ROOT}/fixtures/px4_drv.tar.gz" | cut -d' ' -f1)"
 	env -i HOME="${CASE_DIR}" PATH="${TMP_ROOT}/bin:/usr/local/bin:/usr/bin:/bin" \
 		BUILD_ENV_ROOT="${CASE_DIR}/root" KSRC=/ksrc DSM_VER=7.2 DSM_PLATFORM=geminilake \
-		TOOLKIT_IMAGE=test/toolkit@sha256:abc BASE_IMAGE=test/base@sha256:def REPO_SHA=feedface \
+		TOOLKIT_IMAGE=test/toolkit@sha256:abc TOOLKIT_FILES="${CASE_DIR}/toolkit-files.sha256" BASE_IMAGE=test/base@sha256:def REPO_SHA=feedface \
 		PX4DRV_REF="${FAKE_SHA}" PX4DRV_SHA256="${tar_sha}" \
 		MOCK_TARBALL="${TMP_ROOT}/fixtures/px4_drv.tar.gz" MOCK_ZIP="${TMP_ROOT}/fixtures/plex.zip" \
 		"$@" bash "${SCRIPT}" > "${CASE_DIR}/log" 2>&1
@@ -181,6 +182,7 @@ assert info["dsm_version"] == "7.2"
 assert info["platform"] == "geminilake"
 assert info["toolkit_image"] == "test/toolkit@sha256:abc"
 assert info["base_image"] == "test/base@sha256:def"
+assert info["toolkit_files"] == [{"name": "base_env-7.2.txz", "sha256": "aaaa"}, {"name": "ds.geminilake-7.2.dev.txz", "sha256": "bbbb"}]
 assert info["kernel_release"] == "4.4.302+"
 assert info["compiler"].startswith("x86_64-pc-linux-gnu-gcc")
 assert info["repository_sha"] == "feedface"
@@ -214,6 +216,7 @@ expect_failure make-ko           MOCK_FAIL=make-ko
 expect_failure make-ko-missing   MOCK_FAIL=make-ko-silent
 expect_failure vermagic-mismatch MOCK_VERMAGIC="4.4.180+ SMP mod_unload "
 expect_failure no-ksrc           KSRC=/does-not-exist
+expect_failure no-toolkit-files  TOOLKIT_FILES=/does-not-exist
 
 echo
 echo "${PASS} passed, ${FAIL} failed"

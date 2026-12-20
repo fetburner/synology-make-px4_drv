@@ -40,6 +40,8 @@ DSM_VER="${DSM_VER:?DSM_VER is not set}"
 DSM_PLATFORM="${DSM_PLATFORM:-unknown}"
 TOOLKIT_IMAGE="${TOOLKIT_IMAGE:-unknown}"
 BASE_IMAGE="${BASE_IMAGE:-unknown}"
+# Toolkit の取得元ファイルと SHA-256（"<sha256>  <name>" 形式、任意）
+TOOLKIT_FILES="${TOOLKIT_FILES:-}"
 REPO_SHA="${REPO_SHA:-unknown}"
 
 export CROSS_COMPILE="${CROSS_COMPILE:-/usr/local/x86_64-pc-linux-gnu/bin/x86_64-pc-linux-gnu-}"
@@ -209,6 +211,19 @@ if [ -f "${WORK_DIR}/px4_drv/etc/it930x-firmware.bin" ] \
 	fw_matches_upstream=yes
 fi
 
+toolkit_files_json="[]"
+if [ -n "${TOOLKIT_FILES}" ]; then
+	[ -s "${TOOLKIT_FILES}" ] || die "toolkit file list not found: ${TOOLKIT_FILES}"
+	toolkit_files_json="["
+	sep=""
+	while read -r sum name; do
+		[ -n "${sum}" ] || continue
+		toolkit_files_json+="${sep}{\"name\": \"$(json_escape "${name}")\", \"sha256\": \"$(json_escape "${sum}")\"}"
+		sep=", "
+	done < "${TOOLKIT_FILES}"
+	toolkit_files_json+="]"
+fi
+
 cat > "${STAGE_DIR}/build-info.json" <<EOF
 {
   "schema": 1,
@@ -216,6 +231,7 @@ cat > "${STAGE_DIR}/build-info.json" <<EOF
   "dsm_version": "$(json_escape "${DSM_VER}")",
   "platform": "$(json_escape "${DSM_PLATFORM}")",
   "toolkit_image": "$(json_escape "${TOOLKIT_IMAGE}")",
+  "toolkit_files": ${toolkit_files_json},
   "base_image": "$(json_escape "${BASE_IMAGE}")",
   "kernel_release": "$(json_escape "${kernel_release}")",
   "ksrc": "$(json_escape "${KSRC}")",
