@@ -3,6 +3,7 @@
 # syno_make_px4_drv.sh の成功判定と失敗の伝播を検査する。
 #
 # 実際のツールチェインやネットワークは使わず、curl・make・chroot をモックに置き換える。
+# px4_drv のソースはローカルの git リポジトリから取得する。
 # PLEX の実データや抽出済みファームウェアは使わない（ダミーのバイト列のみ）。
 #
 # 使い方: bash tests/test_syno_make_px4_drv.sh
@@ -12,7 +13,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly REPO_ROOT
 readonly SCRIPT="${REPO_ROOT}/syno_make_px4_drv.sh"
-readonly FAKE_SHA="0123456789abcdef0123456789abcdef01234567"
+FAKE_SHA=""  # make_fixtures で作るローカル git リポジトリのコミット
 readonly KREL="4.4.302+"
 
 TMP_ROOT="$(mktemp -d)"
@@ -27,12 +28,19 @@ FAIL=0
 
 make_fixtures() {
 	local fx="${TMP_ROOT}/fixtures"
-	mkdir -p "${fx}/src/px4_drv-${FAKE_SHA}"/{driver,include,fwtool,etc}
-	echo "obj-m := px4_drv.o" > "${fx}/src/px4_drv-${FAKE_SHA}/driver/Kbuild"
-	echo "/* dummy */" > "${fx}/src/px4_drv-${FAKE_SHA}/include/dummy.h"
-	echo "dummy" > "${fx}/src/px4_drv-${FAKE_SHA}/fwtool/fwinfo.tsv"
-	tar -czf "${fx}/px4_drv.tar.gz" -C "${fx}/src" "px4_drv-${FAKE_SHA}"
-	printf 'not a tarball' > "${fx}/broken.tar.gz"
+	local src="${fx}/px4_drv.git"
+	mkdir -p "${src}"/{driver,include,fwtool,etc}
+	echo "obj-m := px4_drv.o" > "${src}/driver/Kbuild"
+	echo "/* dummy */" > "${src}/include/dummy.h"
+	echo "dummy" > "${src}/fwtool/fwinfo.tsv"
+	git -C "${src}" init -q
+	git -C "${src}" add -A
+	git -C "${src}" -c user.name=test -c user.email=test@example.com commit -qm fixture
+	FAKE_SHA="$(git -C "${src}" rev-parse HEAD)"
+	# fwtool/ の無いコミット
+	git -C "${src}" rm -rq fwtool
+	git -C "${src}" -c user.name=test -c user.email=test@example.com commit -qm "no fwtool"
+	NO_FWTOOL_SHA="$(git -C "${src}" rev-parse HEAD)"
 	python3 -I - "${fx}/plex.zip" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
@@ -61,7 +69,6 @@ while [ $# -gt 0 ]; do
 	esac
 done
 case "${url}" in
-	*.tar.gz) src="${MOCK_TARBALL}"; [ "${MOCK_FAIL:-}" = "curl-driver" ] && exit 22 ;;
 	*.zip) src="${MOCK_ZIP}"; [ "${MOCK_FAIL:-}" = "curl-plex" ] && exit 22 ;;
 	*) exit 22 ;;
 esac
@@ -123,13 +130,11 @@ run_case() {
 		echo stale-fw > "${OUT}/it930x-firmware.bin"
 		echo '{"stale":true}' > "${OUT}/build-info.json"
 	fi
-	local tar_sha
-	tar_sha="$(sha256sum "${TMP_ROOT}/fixtures/px4_drv.tar.gz" | cut -d' ' -f1)"
 	env -i HOME="${CASE_DIR}" PATH="${TMP_ROOT}/bin:/usr/local/bin:/usr/bin:/bin" \
 		BUILD_ENV_ROOT="${CASE_DIR}/root" KSRC=/ksrc DSM_VER=7.2 DSM_PLATFORM=geminilake \
 		TOOLKIT_IMAGE=test/toolkit@sha256:abc BASE_IMAGE=test/base@sha256:def REPO_SHA=feedface \
-		PX4DRV_REF="${FAKE_SHA}" PX4DRV_SHA256="${tar_sha}" \
-		MOCK_TARBALL="${TMP_ROOT}/fixtures/px4_drv.tar.gz" MOCK_ZIP="${TMP_ROOT}/fixtures/plex.zip" \
+		PX4DRV_REF="${FAKE_SHA}" PX4DRV_URL="file://${TMP_ROOT}/fixtures/px4_drv.git" \
+		MOCK_ZIP="${TMP_ROOT}/fixtures/plex.zip" \
 		"$@" bash "${SCRIPT}" > "${CASE_DIR}/log" 2>&1
 	STATUS=$?
 }
@@ -185,7 +190,7 @@ assert info["kernel_release"] == "4.4.302+"
 assert info["compiler"].startswith("x86_64-pc-linux-gnu-gcc")
 assert info["repository_sha"] == "feedface"
 assert info["px4_drv"]["commit"] == sha
-assert info["px4_drv"]["tarball_sha256_pinned"] is True
+assert len(info["px4_drv"]["tree"]) == 40
 assert info["firmware_source"]["archive_sha256_pinned"] is False
 assert info["artifacts"]["px4_drv.ko"]["vermagic"].startswith("4.4.302+ SMP")
 assert info["artifacts"]["px4_drv.ko"]["sha256"] == h("px4_drv.ko")
@@ -199,10 +204,9 @@ fi
 
 # 失敗の伝播
 expect_failure ref-not-sha       PX4DRV_REF=develop
-expect_failure download-driver   MOCK_FAIL=curl-driver
-expect_failure tarball-sha       PX4DRV_SHA256=0000000000000000000000000000000000000000000000000000000000000000
-expect_failure tarball-broken    MOCK_TARBALL="${TMP_ROOT}/fixtures/broken.tar.gz" \
-                                 PX4DRV_SHA256="$(sha256sum "${TMP_ROOT}/fixtures/broken.tar.gz" | cut -d' ' -f1)"
+expect_failure fetch-driver      PX4DRV_URL="file://${TMP_ROOT}/fixtures/does-not-exist.git"
+expect_failure unknown-commit    PX4DRV_REF=0123456789abcdef0123456789abcdef01234567
+expect_failure source-incomplete PX4DRV_REF="${NO_FWTOOL_SHA}"
 expect_failure build-fwtool      MOCK_FAIL=make-fwtool
 expect_failure download-plex     MOCK_FAIL=curl-plex
 expect_failure plex-sha          PLEX_ZIP_SHA256=0000000000000000000000000000000000000000000000000000000000000000

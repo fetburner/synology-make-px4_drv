@@ -13,18 +13,13 @@ set -Eeuo pipefail
 # ---------------------------------------------------------------------------
 
 # 既定のドライバ: tsukumijima/px4_drv v0.7.2 (develop, 2026-12-07)
+# ソースは git でコミット SHA を指定して取得する。git がオブジェクトのハッシュを検査するため、
+# 取得した内容はこの SHA に一致する（GitHub の自動生成 tarball はバイト列が安定しない）。
 readonly DEFAULT_PX4DRV_REF="3b3c5bedf0eefd87885e1c511ede20057f86130a"
-readonly DEFAULT_PX4DRV_SHA256="bed0a592eb3a63e0454e66e8f0ae81a568cca800a893f61cc8161c26dd9e6219"
 
 PX4DRV_REPO="${PX4DRV_REPO:-tsukumijima/px4_drv}"
+PX4DRV_URL="${PX4DRV_URL:-https://github.com/${PX4DRV_REPO}.git}"
 PX4DRV_REF="${PX4DRV_REF:-${DEFAULT_PX4DRV_REF}}"
-if [ -z "${PX4DRV_SHA256+x}" ]; then
-	if [ "${PX4DRV_REPO}" = "tsukumijima/px4_drv" ] && [ "${PX4DRV_REF}" = "${DEFAULT_PX4DRV_REF}" ]; then
-		PX4DRV_SHA256="${DEFAULT_PX4DRV_SHA256}"
-	else
-		PX4DRV_SHA256=""
-	fi
-fi
 
 PLEX_ZIP_URL="${PLEX_ZIP_URL:-http://plex-net.co.jp/plex/pxw3u4/pxw3u4_BDA_ver1x64.zip}"
 PLEX_ZIP_MEMBER="${PLEX_ZIP_MEMBER:-pxw3u4_BDA_ver1x64/PXW3U4.sys}"
@@ -131,14 +126,13 @@ WORK_DIR="$(mktemp -d "${PX4DRV_BUILD_PATH}/work.XXXXXX")"
 # 出力先と同じファイルシステム上に作り、最後の mv を rename で済ませる
 STAGE_DIR="$(mktemp -d "${OUTPUT_DIR}/.stage.XXXXXX")"
 
-step "download px4_drv ${PX4DRV_REPO}@${PX4DRV_REF}"
-curl -fsSL --retry 3 -o "${WORK_DIR}/px4_drv.tar.gz" \
-	"https://github.com/${PX4DRV_REPO}/archive/${PX4DRV_REF}.tar.gz"
-px4drv_tarball_sha256="$(verify_sha256 "${WORK_DIR}/px4_drv.tar.gz" "${PX4DRV_SHA256}" "px4_drv source tarball")"
-
-step "extract px4_drv"
-mkdir -p -- "${WORK_DIR}/px4_drv"
-tar -xzf "${WORK_DIR}/px4_drv.tar.gz" -C "${WORK_DIR}/px4_drv" --strip-components=1
+step "fetch px4_drv ${PX4DRV_REPO}@${PX4DRV_REF}"
+git init -q "${WORK_DIR}/px4_drv"
+git -C "${WORK_DIR}/px4_drv" fetch -q --depth 1 "${PX4DRV_URL}" "${PX4DRV_REF}"
+git -C "${WORK_DIR}/px4_drv" -c advice.detachedHead=false checkout -q FETCH_HEAD
+px4drv_commit="$(git -C "${WORK_DIR}/px4_drv" rev-parse HEAD)"
+[ "${px4drv_commit}" = "${PX4DRV_REF}" ] || die "fetched commit ${px4drv_commit} differs from ${PX4DRV_REF}"
+px4drv_tree="$(git -C "${WORK_DIR}/px4_drv" rev-parse 'HEAD^{tree}')"
 for d in driver include fwtool; do
 	[ -d "${WORK_DIR}/px4_drv/${d}" ] || die "px4_drv source is missing '${d}/'"
 done
@@ -223,9 +217,8 @@ cat > "${STAGE_DIR}/build-info.json" <<EOF
   "repository_sha": "$(json_escape "${REPO_SHA}")",
   "px4_drv": {
     "repository": "$(json_escape "${PX4DRV_REPO}")",
-    "commit": "${PX4DRV_REF}",
-    "tarball_sha256": "${px4drv_tarball_sha256}",
-    "tarball_sha256_pinned": $(json_bool "${PX4DRV_SHA256}")
+    "commit": "${px4drv_commit}",
+    "tree": "${px4drv_tree}"
   },
   "firmware_source": {
     "url": "$(json_escape "${PLEX_ZIP_URL}")",
