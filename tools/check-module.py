@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""px4_drv.ko がビルド対象のカーネルに合っているかを、ターゲットの情報と照合して検査する。
+
+    python3 -I tools/check-module.py --ko out/px4_drv.ko --target out/target \
+        --dsm 7.4 --build-info out/build-info.json --json out/module-check.json
+
+--target には、ビルドに使ったカーネルビルドツリーから取り出した次のファイルを置く。
+    kernel.release   必須。include/config/kernel.release
+    .config          必須。カーネル設定（アーキテクチャと vermagic の要素を決める）
+    Module.symvers   任意。あれば未解決シンボルがすべてカーネルの公開シンボルにあるか確かめる
+
+検査項目
+    - .ko があり、最小サイズ以上である
+    - ELF の種類（再配置可能）、クラス、エンディアン、マシンが .config のアーキテクチャと一致する
+    - .modinfo の name・license・vermagic があり、vermagic が .config と kernel.release から
+      組み立てた値と一致する
+    - build-info.json の DSM バージョン・カーネルリリース・vermagic・SHA-256 が一致する
+    - Module.symvers があれば、未解決シンボルがすべて含まれる（CONFIG_MODVERSIONS なら __versions も確認）
+
+どれか 1 つでも失敗すれば終了コード 1。結果は --json に機械可読な形で書き出す。
+外部ライブラリは使わない。
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import sys
+
+MIN_SIZE = 16 * 1024
+
+EM = {3: "x86", 62: "x86_64", 40: "arm", 183: "aarch64"}
+ET_REL = 1
+
+
+class ElfError(Exception):
+    pass
+
+
+def read_elf(data):
+    """ELF の基本情報、セクション、.modinfo、未解決シンボルを返す。"""
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        raise ElfError("not an ELF file")
+    ei_class, ei_data = data[4], data[5]
+    if ei_class not in (1, 2) or ei_data not in (1, 2):
+        raise ElfError("unknown ELF class or data encoding")
+    end = "<" if ei_data == 1 else ">"
+    is64 = ei_class == 2
+    if is64:
+        (e_type, e_machine, _ver, _entry, _phoff, e_shoff, _flags, _ehsize,
+         _phentsize, _phnum, e_shentsize, e_shnum, e_shstrndx) = struct.unpack_from(end + "HHIQQQIHHHHHH", data, 16)
+    else:
+        (e_type, e_machine, _ver, _entry, _phoff, e_shoff, _flags, _ehsize,
+         _phentsize, _phnum, e_shentsize, e_shnum, e_shstrndx) = struct.unpack_from(end + "HHIIIIIHHHHHH", data, 16)
+    if e_shoff == 0 or e_shnum == 0 or e_shoff + e_shnum * e_shentsize > len(data):
+        raise ElfError("no or truncated section header table")
+
+    sections = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        if is64:
+            name, typ, _fl, _addr, offset, size, link, _info, _align, entsize = struct.unpack_from(end + "IIQQQQIIQQ", data, off)
+        else:
+            name, typ, _fl, _addr, offset, size, link, _info, _align, entsize = struct.unpack_from(end + "IIIIIIIIII", data, off)
+        sections.append({"name_off": name, "type": typ, "offset": offset, "size": size, "link": link, "entsize": entsize})
+    if e_shstrndx >= len(sections):
+        raise ElfError("invalid section name table index")
+
+    def blob(sec):
+        if sec["type"] == 8:  # SHT_NOBITS
+            return b""
+        if sec["offset"] + sec["size"] > len(data):
+            raise ElfError("section exceeds file size")
+        return data[sec["offset"]:sec["offset"] + sec["size"]]
+
+    shstr = blob(sections[e_shstrndx])
+
+    def cstr(table, off):
+        e = table.find(b"\0", off)
+        return table[off:e if e >= 0 else len(table)].decode("utf-8", "replace")
+
+    for sec in sections:
+        sec["name"] = cstr(shstr, sec["name_off"])
+    by_name = {s["name"]: s for s in sections}
+
+    modinfo = {}
+    if ".modinfo" in by_name:
+        for item in blob(by_name[".modinfo"]).split(b"\0"):
+            if b"=" in item:
+                k, v = item.split(b"=", 1)
+                modinfo.setdefault(k.decode("utf-8", "replace"), v.decode("utf-8", "replace"))
+
+    undefined = set()
+    symtab = next((s for s in sections if s["type"] == 2), None)  # SHT_SYMTAB
+    if symtab is not None:
+        strtab = blob(sections[symtab["link"]])
+        st = blob(symtab)
+        size = 24 if is64 else 16
+        for i in range(1, len(st) // size):
+            off = i * size
+            if is64:
+                st_name, st_info, _other, st_shndx, _value, _size = struct.unpack_from(end + "IBBHQQ", st, off)
+            else:
+                st_name, _value, _size, st_info, _other, st_shndx = struct.unpack_from(end + "IIIBBH", st, off)
+            bind = st_info >> 4
+            if st_shndx == 0 and st_name != 0 and bind in (1, 2):  # SHN_UNDEF, GLOBAL/WEAK
+                name = cstr(strtab, st_name)
+                if name and not name.startswith("__this_module"):
+                    undefined.add(name)
+
+    return {
+        "class": 64 if is64 else 32,
+        "endian": "little" if ei_data == 1 else "big",
+        "type": e_type,
+        "machine": EM.get(e_machine, "unknown(%d)" % e_machine),
+        "sections": set(by_name),
+        "modinfo": modinfo,
+        "undefined": undefined,
+    }
+
+
+def read_config(path):
+    cfg = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("CONFIG_") and "=" in line:
+                k, v = line.split("=", 1)
+                cfg[k] = v.strip('"')
+    return cfg
+
+
+def expected_arch(cfg):
+    if cfg.get("CONFIG_X86_64") == "y":
+        return {"machine": "x86_64", "class": 64, "endian": "little"}
+    if cfg.get("CONFIG_X86_32") == "y" or cfg.get("CONFIG_X86") == "y":
+        return {"machine": "x86", "class": 32, "endian": "little"}
+    if cfg.get("CONFIG_ARM64") == "y":
+        return {"machine": "aarch64", "class": 64,
+                "endian": "big" if cfg.get("CONFIG_CPU_BIG_ENDIAN") == "y" else "little"}
+    if cfg.get("CONFIG_ARM") == "y":
+        return {"machine": "arm", "class": 32,
+                "endian": "big" if cfg.get("CONFIG_CPU_BIG_ENDIAN") == "y" else "little"}
+    return None
+
+
+# arch/x86/include/asm/module.h の MODULE_PROC_FAMILY（x86_64 で使われるもの）
+X86_PROC_FAMILY = [
+    ("CONFIG_MK8", "K8 "), ("CONFIG_MPSC", "P4SSE2 "), ("CONFIG_MCORE2", "CORE2 "),
+    ("CONFIG_MATOM", "ATOM "),
+]
+
+
+def expected_vermagic(release, cfg):
+    """include/linux/vermagic.h と同じ規則で vermagic を組み立てる。"""
+    v = release + " "
+    if cfg.get("CONFIG_SMP") == "y":
+        v += "SMP "
+    if cfg.get("CONFIG_PREEMPT") == "y":
+        v += "preempt "
+    elif cfg.get("CONFIG_PREEMPT_RT") == "y":
+        v += "preempt_rt "
+    if cfg.get("CONFIG_MODULE_UNLOAD") == "y":
+        v += "mod_unload "
+    if cfg.get("CONFIG_MODVERSIONS") == "y":
+        v += "modversions "
+    if cfg.get("CONFIG_X86") == "y":
+        for key, fam in X86_PROC_FAMILY:
+            if cfg.get(key) == "y":
+                v += fam
+                break
+        if cfg.get("CONFIG_GCC_PLUGIN_RANDSTRUCT") == "y":
+            v += "RANDSTRUCT_PLUGIN_" + cfg.get("CONFIG_GCC_PLUGIN_RANDSTRUCT_SEED", "") + " "
+    return v
+
+
+def read_symvers(path):
+    syms = set()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 2:
+                syms.add(parts[1])
+    return syms
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--ko", required=True)
+    ap.add_argument("--target", required=True, help="kernel.release, .config, Module.symvers を置いたディレクトリ")
+    ap.add_argument("--dsm", help="期待する DSM バージョン（build-info.json と照合）")
+    ap.add_argument("--build-info", help="build-info.json")
+    ap.add_argument("--json", help="結果を書き出す JSON")
+    ap.add_argument("--min-size", type=int, default=MIN_SIZE)
+    args = ap.parse_args(argv)
+
+    checks = []
+
+    def check(name, ok, detail=""):
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+        print("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + detail) if detail else ""))
+        return ok
+
+    target = {}
+    result = {"ko": args.ko, "target": target, "checks": checks}
+
+    rel_path = os.path.join(args.target, "kernel.release")
+    cfg_path = os.path.join(args.target, ".config")
+    symvers_path = os.path.join(args.target, "Module.symvers")
+
+    release = open(rel_path).read().strip() if os.path.isfile(rel_path) else ""
+    check("target kernel.release", release, release)
+    cfg = read_config(cfg_path) if os.path.isfile(cfg_path) else {}
+    check("target .config", cfg, "%d options" % len(cfg) if cfg else "missing")
+    target.update({"kernel_release": release, "config_present": bool(cfg),
+                   "symvers_present": os.path.isfile(symvers_path)})
+
+    data = b""
+    if check("module exists", os.path.isfile(args.ko), args.ko):
+        data = open(args.ko, "rb").read()
+    check("module size", len(data) >= args.min_size, "%d bytes (minimum %d)" % (len(data), args.min_size))
+    sha = hashlib.sha256(data).hexdigest() if data else ""
+    result["sha256"] = sha
+
+    elf = None
+    try:
+        elf = read_elf(data) if data else None
+    except ElfError as e:
+        check("ELF header", False, str(e))
+    if elf:
+        check("ELF type", elf["type"] == ET_REL, "relocatable" if elf["type"] == ET_REL else "type %d" % elf["type"])
+        arch = expected_arch(cfg) if cfg else None
+        got = "%s %d-bit %s-endian" % (elf["machine"], elf["class"], elf["endian"])
+        if arch:
+            want = "%s %d-bit %s-endian" % (arch["machine"], arch["class"], arch["endian"])
+            check("ELF architecture", got == want, "%s (target %s)" % (got, want))
+            target["architecture"] = want
+        else:
+            check("ELF architecture", False, "%s (target architecture unknown)" % got)
+        mi = elf["modinfo"]
+        check("modinfo name", mi.get("name") == "px4_drv", mi.get("name", "missing"))
+        check("modinfo license", "license" in mi, mi.get("license", "missing"))
+        vm = mi.get("vermagic", "")
+        result["vermagic"] = vm
+        if release and cfg:
+            want_vm = expected_vermagic(release, cfg)
+            target["expected_vermagic"] = want_vm
+            check("vermagic", vm == want_vm, "%r (target %r)" % (vm, want_vm))
+        else:
+            check("vermagic", False, "%r (target information missing)" % vm)
+        if cfg.get("CONFIG_MODVERSIONS") == "y":
+            check("__versions section", "__versions" in elf["sections"], "CONFIG_MODVERSIONS=y")
+        if os.path.isfile(symvers_path):
+            exported = read_symvers(symvers_path)
+            missing = sorted(elf["undefined"] - exported)
+            check("undefined symbols exported by target kernel", not missing,
+                  "%d undefined, missing: %s" % (len(elf["undefined"]), ", ".join(missing[:20]) or "none"))
+            result["undefined_symbols"] = len(elf["undefined"])
+            result["missing_symbols"] = missing
+
+    if args.build_info:
+        try:
+            info = json.load(open(args.build_info))
+        except (OSError, ValueError) as e:
+            check("build-info.json", False, str(e))
+            info = None
+        if info is not None:
+            if args.dsm:
+                check("build-info dsm_version", info.get("dsm_version") == args.dsm,
+                      "%s (expected %s)" % (info.get("dsm_version"), args.dsm))
+                check("build-info ksrc", str(info.get("ksrc", "")).endswith("/DSM-%s/build" % args.dsm), info.get("ksrc", ""))
+            check("build-info kernel_release", info.get("kernel_release") == release,
+                  "%s (target %s)" % (info.get("kernel_release"), release))
+            ko_info = info.get("artifacts", {}).get("px4_drv.ko", {})
+            check("build-info vermagic", ko_info.get("vermagic") == result.get("vermagic"), ko_info.get("vermagic", ""))
+            check("build-info sha256", ko_info.get("sha256") == sha, ko_info.get("sha256", ""))
+
+    result["ok"] = all(c["ok"] for c in checks)
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(result, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+    print("RESULT: %s" % ("PASS" if result["ok"] else "FAIL"))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

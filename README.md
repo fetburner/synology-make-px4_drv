@@ -76,7 +76,7 @@ echo $?
 | 7.3 | `px4_drv.ko` を生成 | 未確認 |
 | 7.4 | `px4_drv.ko` を生成 | 未確認 |
 
-CI は GitHub Actions で各 DSM 向けにビルドし、`build-info.json` の DSM バージョン・カーネルビルドツリー・vermagic を確かめます。
+CI は GitHub Actions で各 DSM 向けにビルドし、ビルドに使ったカーネルの情報と照合します（下記「CI でのモジュール検査」）。
 CI の結果は、実機でモジュールを読み込めることや受信品質を保証しません。
 実機での確認は [#4](https://github.com/fetburner/synology-make-px4_drv/issues/4) で行います。
 
@@ -154,6 +154,25 @@ bash tests/test_check_no_firmware.sh
 ```
 ツールチェインやネットワークを使わずに、モードごとに各段階の失敗が非ゼロ終了になり、前回の成果物を成功と誤認しないことを確認します。
 PLEX の実データや抽出済みファームウェアはテストに含めていません。
+
+### CI でのモジュール検査
+GitHub Actions は PR と手動実行（Actions の「Run workflow」。比較用の px4_drv コミット SHA も指定できます）で、geminilake の DSM 7.2・7.3・7.4 を個別にビルドします。
+ビルドに使ったカーネルビルドツリーから `kernel.release`・`.config`・`Module.symvers` を取り出し、`tools/check-module.py` で次を照合します。
+
+- `px4_drv.ko` があり、最小サイズ以上であること
+- ELF の種類・クラス・エンディアン・アーキテクチャが `.config` のアーキテクチャと一致すること
+- `.modinfo` の vermagic が、`kernel.release` と `.config` から組み立てた値と一致すること
+- `build-info.json` の DSM バージョン・カーネルビルドツリー・vermagic・SHA-256 が一致すること
+- `Module.symvers` がある場合、未解決シンボルがすべてカーネルの公開シンボルに含まれること
+
+ビルドの失敗、成果物の欠落、対象の取り違えはいずれも CI の失敗になります。
+DSM ごとに `build-info.json` と検査結果 `module-check.json` を artifact に保存します（ファームウェアや PLEX のドライバは含めません）。
+各ジョブの Summary には CI の検査結果を表示し、実機での確認とは区別して「未確認」と表示します。
+
+```
+python3 -I tools/check-module.py --ko px4_drv.ko --target [kernel.release と .config を置いたディレクトリ] --dsm 7.4 --build-info build-info.json
+python3 -I tests/test_check_module.py
+```
 
 ### 配布物の検査
 `tools/check-no-firmware.sh [ディレクトリ...]` は、PLEX のドライバ（`.zip`・`.sys`、Windows 実行形式）や抽出済みファームウェア（`.bin`、上流 `etc/it930x-firmware.bin` と同じ内容のファイル）が含まれていれば失敗します。
