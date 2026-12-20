@@ -172,7 +172,8 @@ step "build px4_drv.ko for DSM ${DSM_VER} (${DSM_PLATFORM})"
 rm -rf -- "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/driver" "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/include"
 mkdir -p -- "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}"
 cp -R -- "${WORK_DIR}/px4_drv/driver" "${WORK_DIR}/px4_drv/include" "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/"
-# Makefile を書き換えず、カーネルビルドツリーは KDIR で渡す
+# Makefile を書き換えず、カーネルビルドツリーは KDIR で渡す（${KSRC} は chroot 内で展開する）
+# shellcheck disable=SC2016
 chroot "${BUILD_ENV_ROOT}" /bin/bash -c 'set -e; cd /usr/local/src/driver; make KDIR="${KSRC}"'
 [ -s "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/driver/px4_drv.ko" ] || die "px4_drv.ko was not generated"
 cp -- "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/driver/px4_drv.ko" "${STAGE_DIR}/px4_drv.ko"
