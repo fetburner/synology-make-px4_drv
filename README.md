@@ -10,33 +10,114 @@ sudo -i
 
 ### 2. Gitリポジトリを取得する
 ```
-git clone https://github.com/collelog/synology-make-px4_drv.git
+git clone https://github.com/fetburner/synology-make-px4_drv.git
+cd synology-make-px4_drv
 ```
+このリポジトリは [collelog/synology-make-px4_drv](https://github.com/collelog/synology-make-px4_drv) を元にしています。
 
 ### 3. Dockerイメージをビルドする
+
+#### geminilake（DS920+ など）で DSM 7.2・7.3・7.4 の場合
+共通の `Dockerfile` に DSM バージョンとプラットフォームを指定します。
+ビルド環境は Synology 公式 Toolkit（`base_env` と `ds.<プラットフォーム>` の env・dev）から作るため、親環境とカーネルビルドツリーの DSM バージョンは必ず一致します。
+```
+docker build -t syno-make-px4_drv:7.4-geminilake --build-arg DSM_VER=7.4 --build-arg PLATFORM=geminilake --build-arg REPO_SHA=$(git rev-parse HEAD) -f Dockerfile .
+docker build -t syno-make-px4_drv:7.3-geminilake --build-arg DSM_VER=7.3 --build-arg PLATFORM=geminilake --build-arg REPO_SHA=$(git rev-parse HEAD) -f Dockerfile .
+docker build -t syno-make-px4_drv:7.2-geminilake --build-arg DSM_VER=7.2 --build-arg PLATFORM=geminilake --build-arg REPO_SHA=$(git rev-parse HEAD) -f Dockerfile .
+```
+取得した Toolkit のファイルは [`toolkit/SHA256SUMS`](toolkit/SHA256SUMS) と照合し、載っていないファイルや内容の異なるファイルではビルドを止めます。
+geminilake と geminilakenk は別のプラットフォームです。DS920+ は geminilake です。
+
+ほかの DSM バージョンやプラットフォームの組み合わせを追加するときは、`--build-arg TOOLKIT_ALLOW_UNPINNED=1` を付けてビルドするとファイルの SHA-256 が表示されます。
+その値を `toolkit/SHA256SUMS` に追加してください。
+
+#### そのほかの機種・DSM バージョンの場合
 ```
 docker build -t collelog/syno-make-px4_drv --build-arg REPO_SHA=$(git rev-parse HEAD) -f [DSMバージョン]-[CPUパッケージアーキテクチャ].Dockerfile .
 ```
 `REPO_SHA` は省略できますが、指定すると成果物のビルド情報にこのリポジトリのコミットが記録されます。
+`[DSMバージョン]-[CPUパッケージアーキテクチャ].Dockerfile` は [collelog/dsmpkg-env](https://hub.docker.com/r/collelog/dsmpkg-env) のイメージを使う従来の手順です。
 ※Synology NASのCPUパッケージアーキテクチャは[Synology KB](https://kb.synology.com/ja-jp/DSM/tutorial/What_kind_of_CPU_does_my_NAS_have)で確認してください。
 イメージビルド時に指定されたCPU用のクロスコンパイルツールチェインを含む親Dockerイメージ:[collelog/dsmpkg-env](https://hub.docker.com/r/collelog/dsmpkg-env)がDockerHubからダウンロードされます。
 
 ### 4. Dockerコンテナを実行する
+`BUILD_MODE` で作るものを選びます。
+
+| `BUILD_MODE` | 作るもの | 必要なもの |
+| --- | --- | --- |
+| `module` | `px4_drv.ko`、`build-info.json` | Docker イメージのみ |
+| `firmware` | `it930x-firmware.bin`、`firmware-info.json` | PLEX 公式ドライバ（下記） |
+| `all`（既定） | 上の両方 | PLEX 公式ドライバ（下記） |
+
+モジュールだけをビルドする場合（イメージ名は手順 3 で付けたもの）:
 ```
-docker run --rm --name syno-make-px4_drv -v [出力先(ホスト側フルパス)]:/build_env/toolkit/results_file/px4_drv collelog/syno-make-px4_drv
+docker run --rm --name syno-make-px4_drv -e BUILD_MODE=module -v [出力先(ホスト側フルパス)]:/build_env/toolkit/results_file/px4_drv syno-make-px4_drv:7.4-geminilake
+echo $?
+```
+ファームウェアも抽出する場合は、入手したドライバをコンテナに渡します。
+```
+docker run --rm --name syno-make-px4_drv -v [出力先(ホスト側フルパス)]:/build_env/toolkit/results_file/px4_drv \
+  -v [ドライバのZIP(ホスト側フルパス)]:/input/driver.zip:ro -e PLEX_DRIVER=/input/driver.zip syno-make-px4_drv:7.4-geminilake
 echo $?
 ```
 どの段階で失敗しても終了コードは 0 以外になり、`completed builds.` は表示されません。
 `-d` を付けてバックグラウンドで実行した場合は `docker wait syno-make-px4_drv` で終了コードを確認してください。
 
-### 5. 出力先に以下のファイルが格納される
-```
-it930x-firmware.bin
-px4_drv.ko
-build-info.json
-```
-成果物は一時ディレクトリで生成し、3 つが揃って検査に通った場合だけ出力先に置きます。
+### 5. 出力先にファイルが格納される
+成果物は一時ディレクトリで生成し、そのモードの成果物がすべて揃って検査に通った場合だけ出力先に置きます。
 失敗した場合、出力先に前回の成果物が残っていても上書きされません。
+`all` では、ファームウェアとモジュールの両方が成功した場合だけ出力先に置きます。
+
+
+## 確認状況（geminilake）
+| DSM | CI でのビルド | 実機での確認 |
+| --- | --- | --- |
+| 7.2 | `px4_drv.ko` を生成 | 未確認 |
+| 7.3 | `px4_drv.ko` を生成 | 未確認 |
+| 7.4 | `px4_drv.ko` を生成 | 未確認 |
+
+CI は GitHub Actions で各 DSM 向けにビルドし、`build-info.json` の DSM バージョン・カーネルビルドツリー・vermagic を確かめます。
+CI の結果は、実機でモジュールを読み込めることや受信品質を保証しません。
+実機での確認は [#4](https://github.com/fetburner/synology-make-px4_drv/issues/4) で行います。
+
+
+## ファームウェアの用意
+PLEX のドライバと抽出したファームウェアは、再配布の許諾を確認できていないため、このリポジトリでは取得も配布もしません。
+利用者が [PLEX 公式サイト](https://plex-net.co.jp/driver-download/) から利用条件に従ってドライバを入手し、手元で抽出してください。
+Synology のクロスコンパイル環境や Docker は不要です。
+
+### 対応するドライバ
+抽出には px4_drv の fwtool を使います。
+対応するのは [fwtool/fwinfo.tsv](https://github.com/tsukumijima/px4_drv/blob/3b3c5bedf0eefd87885e1c511ede20057f86130a/fwtool/fwinfo.tsv) に載っているドライバ（PX-W3U4・PX-Q3U4・PX-W3PE4・PX-Q3PE4 などの Windows 用 BDA ドライバ）です。
+載っていない版を渡すと `Unknown driver file.` と表示されて失敗します。
+
+### 必要なツール
+Linux（WSL を含む）で `bash`、`git`、`gcc`、`make`、`unzip`、`sha256sum` を使います。
+
+### 抽出する
+```
+git clone https://github.com/fetburner/synology-make-px4_drv.git
+cd synology-make-px4_drv
+BUILD_MODE=firmware PLEX_DRIVER=[入手したZIPまたは.sys] OUTPUT_DIR=./firmware ./syno_make_px4_drv.sh
+```
+ZIP に `.sys` が複数入っている場合は、`PLEX_ZIP_MEMBER=[ZIP内のパス]` で 1 つを指定します。
+特定の製品のドライバであることを確かめたい場合は、`PLEX_DRIVER_DESCRIPTION=PX-W3U4` のように指定します。
+
+出力先にすでに内容の異なる `it930x-firmware.bin` がある場合は上書きせずに失敗します。
+置き換えてよい場合だけ `FIRMWARE_OVERWRITE=1` を指定します。
+
+### 出力を確かめる
+- `fwtool` が照合したドライバ名（`Driver description:`）と `OK.` がログに表示されます。fwtool はドライバをサイズと CRC32 で照合し、抽出したファームウェアの CRC32 も検査します。
+- `firmware-info.json` に、入力ファイルの SHA-256、照合したドライバ名、`it930x-firmware.bin` の SHA-256 が記録されます。
+- `matches_upstream_etc` が `true` なら、px4_drv に同梱されている抽出済みファームウェアと同じ内容です。
+
+### NAS に置く
+px4_drv はファームウェアを `it930x-firmware.bin` という名前で読み込みます。
+SSH で NAS に接続し、root 権限で `/lib/firmware/` に置きます（px4_drv の手順と同じ場所です）。
+```
+sudo mkdir -p /lib/firmware && sudo cp it930x-firmware.bin /lib/firmware/
+```
+DSM の更新後もこのファイルが残るかは確認できていません。
 
 
 ## 再現可能なビルド
@@ -45,11 +126,9 @@ build-info.json
 | 入力 | 既定値 | 上書き方法 |
 | --- | --- | --- |
 | px4_drv のソース | [tsukumijima/px4_drv](https://github.com/tsukumijima/px4_drv) のコミット `3b3c5bedf0eefd87885e1c511ede20057f86130a`（v0.7.2）。git でこのコミットを取得するため、内容はコミット SHA で検査されます | `PX4DRV_REF`（40 桁のコミット SHA のみ） |
-| 親イメージ（7.2-geminilake） | `collelog/dsmpkg-env:7.2-geminilake` と `collelog/dsmpkg-env:base-ubuntu` を digest で固定 | `--build-arg TOOLKIT_IMAGE=...`、`--build-arg BASE_IMAGE=...` |
-| ファームウェア抽出元 | PLEX 公式の `pxw3u4_BDA_ver1x64.zip` | `PLEX_ZIP_URL`、`PLEX_ZIP_SHA256` |
-
-ファームウェア抽出元は、fwtool がサイズと CRC32 で既知の PX-W3U4 用ドライバと照合し、抽出結果の CRC32 も検査します。
-`PLEX_ZIP_SHA256` を指定すると ZIP 自体の SHA-256 も照合します。
+| ビルド環境（共通 `Dockerfile`） | Synology 公式 Toolkit のファイルを `toolkit/SHA256SUMS` で照合。実行用イメージ `collelog/dsmpkg-env:base-ubuntu` とダウンロード用 `alpine` は digest で固定 | `toolkit/SHA256SUMS`、`--build-arg BASE_IMAGE=...` |
+| 親イメージ（`7.2-geminilake.Dockerfile`） | `collelog/dsmpkg-env:7.2-geminilake` と `collelog/dsmpkg-env:base-ubuntu` を digest で固定 | `--build-arg TOOLKIT_IMAGE=...`、`--build-arg BASE_IMAGE=...` |
+| ファームウェア抽出元 | 利用者が用意したファイル（既定値なし） | `PLEX_DRIVER`。`PLEX_DRIVER_SHA256` を指定すると SHA-256 も照合します |
 
 ### 比較用に別のドライバでビルドする
 ```
@@ -57,21 +136,28 @@ docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSH
 ```
 またはビルド済みイメージに対して `docker run -e PX4DRV_REF=[コミットSHA] ...` と指定します。
 
-### build-info.json
-次の情報を JSON で記録します。
-- DSM バージョン、プラットフォーム、親イメージ（Toolkit）の識別子
+### build-info.json と firmware-info.json
+`build-info.json`（モジュール）には次の情報を記録します。
+- DSM バージョン、プラットフォーム、親イメージ（Toolkit）の識別子、取得した Toolkit ファイルの SHA-256
 - カーネルリリース、カーネルビルドツリーのパス、クロスコンパイラの版
 - このリポジトリと px4_drv のコミット SHA、px4_drv のツリー SHA
-- ファームウェア抽出元の URL と SHA-256、fwtool が照合したドライバ名
-- `px4_drv.ko` の vermagic と SHA-256、`it930x-firmware.bin` の SHA-256
+- `px4_drv.ko` の vermagic と SHA-256
 
-同じ値で再ビルドすると、`build-info.json` の各 SHA-256 で成果物を比較できます。
+`firmware-info.json`（ファームウェア）には、px4_drv のコミット、入力ファイルの名前と SHA-256、fwtool が照合したドライバ名、`it930x-firmware.bin` の SHA-256 を記録します。
+
+同じ値で再ビルドすると、各 SHA-256 で成果物を比較できます。
 
 ### テスト
 ```
 bash tests/test_syno_make_px4_drv.sh
+bash tests/test_check_no_firmware.sh
 ```
-ツールチェインやネットワークを使わずに、各段階の失敗が非ゼロ終了になり、前回の成果物を成功と誤認しないことを確認します。
+ツールチェインやネットワークを使わずに、モードごとに各段階の失敗が非ゼロ終了になり、前回の成果物を成功と誤認しないことを確認します。
+PLEX の実データや抽出済みファームウェアはテストに含めていません。
+
+### 配布物の検査
+`tools/check-no-firmware.sh [ディレクトリ...]` は、PLEX のドライバ（`.zip`・`.sys`、Windows 実行形式）や抽出済みファームウェア（`.bin`、上流 `etc/it930x-firmware.bin` と同じ内容のファイル）が含まれていれば失敗します。
+CI は公開 artifact を作る前にこの検査を行います。
 
 
 ## ライセンス

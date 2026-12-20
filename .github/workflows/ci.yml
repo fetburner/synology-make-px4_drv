@@ -5,11 +5,6 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
-    inputs:
-      px4drv_ref:
-        description: "比較用の tsukumijima/px4_drv コミット SHA（空なら既定値）"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -20,50 +15,55 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck syno_make_px4_drv.sh tests/test_syno_make_px4_drv.sh toolkit/fetch-toolkit.sh
+        run: shellcheck syno_make_px4_drv.sh tools/*.sh tests/*.sh toolkit/*.sh
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
+      - name: distribution check tests
+        run: bash tests/test_check_no_firmware.sh
 
-  build-7_2-geminilake:
+  # PLEX のドライバを使わずに px4_drv.ko だけをビルドする
+  module-7_2-geminilake:
     needs: script-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: docker build
         run: |
-          docker build -f 7.2-geminilake.Dockerfile \
-            --build-arg REPO_SHA="${GITHUB_SHA}" \
-            --build-arg PX4DRV_REF="${PX4DRV_REF_INPUT}" \
+          docker build -f 7.2-geminilake.Dockerfile --build-arg REPO_SHA="${GITHUB_SHA}" \
             -t syno-make-px4_drv:7.2-geminilake .
-        env:
-          PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
       - name: build px4_drv.ko
         run: |
           mkdir -p out
-          docker run --rm -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" syno-make-px4_drv:7.2-geminilake
+          docker run --rm -e BUILD_MODE=module \
+            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" syno-make-px4_drv:7.2-geminilake
       - name: check outputs
         run: |
           set -euo pipefail
-          ls -l out
+          ls -la out
           test -s out/px4_drv.ko
-          test -s out/it930x-firmware.bin
+          test ! -e out/it930x-firmware.bin
           python3 -m json.tool out/build-info.json
           file out/px4_drv.ko
-          sha256sum out/px4_drv.ko
-      # ファームウェアは再配布許諾が未確認のため artifact に含めない
+      # 公開 artifact に PLEX 由来のファイルやファームウェアが混入していないことを確認する
+      - name: check artifact contents
+        run: tools/check-no-firmware.sh out
       - uses: actions/upload-artifact@v4
         with:
-          name: build-info-7.2-geminilake
+          name: module-7.2-geminilake
+          # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
           path: out/build-info.json
 
-  build-geminilake:
+  # 共通 Dockerfile で Synology 公式 Toolkit からビルド環境を作り、DSM ごとにモジュールをビルドする
+  module-geminilake:
     needs: script-tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         dsm: ["7.2", "7.3", "7.4"]
-    name: build ${{ matrix.dsm }}-geminilake (common Dockerfile)
+    name: module ${{ matrix.dsm }}-geminilake
+    env:
+      DSM: ${{ matrix.dsm }}
     steps:
       - uses: actions/checkout@v4
       - name: docker build
@@ -71,33 +71,33 @@ jobs:
           docker build -f Dockerfile \
             --build-arg DSM_VER="${DSM}" --build-arg PLATFORM=geminilake \
             --build-arg REPO_SHA="${GITHUB_SHA}" \
-            --build-arg PX4DRV_REF="${PX4DRV_REF_INPUT}" \
-            --build-arg TOOLKIT_ALLOW_UNPINNED=1 \
             -t "syno-make-px4_drv:${DSM}-geminilake" .
-        env:
-          DSM: ${{ matrix.dsm }}
-          PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
-      - name: kernel build tree
-        run: |
-          docker run --rm --entrypoint /bin/sh "syno-make-px4_drv:${DSM}-geminilake" -c \
-            'ls /build_env/usr/local/; ls -d /build_env/usr/local/*/*/sys-root/usr/lib/modules/*; cat /build_env/usr/local/*/*/sys-root/usr/lib/modules/*/build/include/config/kernel.release 2>/dev/null || true; cat /build_env/toolkit/toolkit-files.sha256'
-        env:
-          DSM: ${{ matrix.dsm }}
       - name: build px4_drv.ko
         run: |
           mkdir -p out
-          docker run --rm -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${DSM}-geminilake"
-        env:
-          DSM: ${{ matrix.dsm }}
+          docker run --rm -e BUILD_MODE=module \
+            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${DSM}-geminilake"
       - name: check outputs
         run: |
           set -euo pipefail
+          ls -la out
           test -s out/px4_drv.ko
-          test -s out/it930x-firmware.bin
+          test ! -e out/it930x-firmware.bin
           python3 -m json.tool out/build-info.json
+          python3 - <<'PY'
+          import json, os
+          info = json.load(open("out/build-info.json"))
+          dsm = os.environ["DSM"]
+          assert info["dsm_version"] == dsm, info["dsm_version"]
+          assert info["platform"] == "geminilake", info["platform"]
+          assert info["ksrc"].endswith(f"/DSM-{dsm}/build"), info["ksrc"]
+          assert len(info["toolkit_files"]) == 3, info["toolkit_files"]
+          print(info["kernel_release"], "|", info["artifacts"]["px4_drv.ko"]["vermagic"], "|", info["compiler"])
+          PY
           file out/px4_drv.ko
-      # ファームウェアは再配布許諾が未確認のため artifact に含めない
+      - name: check artifact contents
+        run: tools/check-no-firmware.sh out
       - uses: actions/upload-artifact@v4
         with:
-          name: build-info-${{ matrix.dsm }}-geminilake
+          name: module-${{ matrix.dsm }}-geminilake
           path: out/build-info.json
