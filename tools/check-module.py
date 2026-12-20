@@ -12,7 +12,7 @@
 検査項目
     - .ko があり、最小サイズ以上である
     - ELF の種類（再配置可能）、クラス、エンディアン、マシンが .config のアーキテクチャと一致する
-    - .modinfo の name・license・vermagic があり、vermagic が .config と kernel.release から
+    - モジュール名（.modinfo の name、無ければ struct module）が px4_drv で、.modinfo に license と vermagic があり、vermagic が .config と kernel.release から
       組み立てた値と一致する
     - build-info.json の DSM バージョン・カーネルリリース・vermagic・SHA-256 が一致する
     - Module.symvers があれば、未解決シンボルがすべて含まれる（CONFIG_MODVERSIONS なら __versions も確認）
@@ -91,6 +91,10 @@ def read_elf(data):
                 k, v = item.split(b"=", 1)
                 modinfo.setdefault(k.decode("utf-8", "replace"), v.decode("utf-8", "replace"))
 
+    # 4.x のカーネルでは .modinfo に name= が無く、モジュール名は struct module
+    # （.gnu.linkonce.this_module）の name フィールドにだけ入る
+    this_module = blob(by_name[".gnu.linkonce.this_module"]) if ".gnu.linkonce.this_module" in by_name else b""
+
     undefined = set()
     symtab = next((s for s in sections if s["type"] == 2), None)  # SHT_SYMTAB
     if symtab is not None:
@@ -116,6 +120,7 @@ def read_elf(data):
         "machine": EM.get(e_machine, "unknown(%d)" % e_machine),
         "sections": set(by_name),
         "modinfo": modinfo,
+        "this_module": this_module,
         "undefined": undefined,
     }
 
@@ -239,7 +244,11 @@ def main(argv):
         else:
             check("ELF architecture", False, "%s (target architecture unknown)" % got)
         mi = elf["modinfo"]
-        check("modinfo name", mi.get("name") == "px4_drv", mi.get("name", "missing"))
+        if "name" in mi:
+            check("module name", mi["name"] == "px4_drv", "modinfo name=%s" % mi["name"])
+        else:
+            check("module name", b"\0px4_drv\0" in b"\0" + elf["this_module"],
+                  "struct module in .gnu.linkonce.this_module" if elf["this_module"] else "no name in modinfo or struct module")
         check("modinfo license", "license" in mi, mi.get("license", "missing"))
         vm = mi.get("vermagic", "")
         result["vermagic"] = vm

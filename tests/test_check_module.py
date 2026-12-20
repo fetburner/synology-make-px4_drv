@@ -21,9 +21,15 @@ SYMVERS = "0x00000000\tprintk\tvmlinux\tEXPORT_SYMBOL\n0x00000000\tusb_register_
 
 
 def make_elf(machine=62, vermagic=VERMAGIC, undefined=("printk", "usb_register_driver"),
-             name="px4_drv", versions=False, pad=20000):
-    """64 ビット・リトルエンディアンの再配置可能 ELF を組み立てる。"""
-    modinfo = b"license=GPL v2\0" + ("vermagic=%s\0name=%s\0" % (vermagic, name)).encode()
+             name="px4_drv", versions=False, pad=20000, this_module_name=None):
+    """64 ビット・リトルエンディアンの再配置可能 ELF を組み立てる。
+
+    name を None にすると .modinfo に name= を入れない（4.x のカーネルと同じ）。
+    this_module_name を指定すると .gnu.linkonce.this_module にその名前を入れる。
+    """
+    modinfo = b"license=GPL v2\0" + ("vermagic=%s\0" % vermagic).encode()
+    if name is not None:
+        modinfo += ("name=%s\0" % name).encode()
     strtab = b"\0"
     syms = [struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0)]
     for s in undefined:
@@ -31,15 +37,18 @@ def make_elf(machine=62, vermagic=VERMAGIC, undefined=("printk", "usb_register_d
         strtab += s.encode() + b"\0"
         syms.append(struct.pack("<IBBHQQ", off, (1 << 4), 0, 0, 0, 0))  # GLOBAL, UNDEF
     symtab = b"".join(syms)
-    names = [".modinfo", ".symtab", ".strtab", ".text"] + (["__versions"] if versions else []) + [".shstrtab"]
+    names = [".modinfo", ".symtab", ".strtab", ".text"] + (["__versions"] if versions else []) \
+        + ([".gnu.linkonce.this_module"] if this_module_name is not None else []) + [".shstrtab"]
     shstr = b"\0"
     name_off = {}
     for n in names:
         name_off[n] = len(shstr)
         shstr += n.encode() + b"\0"
     bodies = {".modinfo": modinfo, ".symtab": symtab, ".strtab": strtab, ".text": b"\x90" * pad,
-              "__versions": b"\0" * 64, ".shstrtab": shstr}
-    types = {".modinfo": 1, ".symtab": 2, ".strtab": 3, ".text": 1, "__versions": 1, ".shstrtab": 3}
+              "__versions": b"\0" * 64, ".shstrtab": shstr,
+              ".gnu.linkonce.this_module": b"\0" * 24 + (this_module_name or "").encode().ljust(56, b"\0") + b"\0" * 64}
+    types = {".modinfo": 1, ".symtab": 2, ".strtab": 3, ".text": 1, "__versions": 1, ".shstrtab": 3,
+             ".gnu.linkonce.this_module": 1}
 
     data = bytearray(64)
     offsets = {}
@@ -119,6 +128,10 @@ def main():
         results.append(run_case(tmp, "build-info-sha", info_overrides={"artifacts": {"px4_drv.ko": {"vermagic": VERMAGIC, "sha256": "0" * 64}}},
                                 expect_ok=False))
         results.append(run_case(tmp, "wrong-name", ko=make_elf(name="other"), expect_ok=False))
+        results.append(run_case(tmp, "name-in-struct-module", ko=make_elf(name=None, this_module_name="px4_drv")))
+        results.append(run_case(tmp, "wrong-name-in-struct-module", ko=make_elf(name=None, this_module_name="other"),
+                                expect_ok=False))
+        results.append(run_case(tmp, "no-name", ko=make_elf(name=None), expect_ok=False))
         results.append(run_case(tmp, "too-small", ko=make_elf(pad=10), expect_ok=False))
         results.append(run_case(tmp, "not-elf", ko=b"x" * 40000, expect_ok=False))
         results.append(run_case(tmp, "no-config", config=None, expect_ok=False))
