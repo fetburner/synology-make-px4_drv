@@ -15,6 +15,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck syno_make_px4_drv.sh tests/test_syno_make_px4_drv.sh
+        run: shellcheck syno_make_px4_drv.sh tools/*.sh tests/*.sh
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
+      - name: distribution check tests
+        run: bash tests/test_check_no_firmware.sh
+
+  # PLEX のドライバを使わずに px4_drv.ko だけをビルドする
+  module-7_2-geminilake:
+    needs: script-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build
+        run: |
+          docker build -f 7.2-geminilake.Dockerfile --build-arg REPO_SHA="${GITHUB_SHA}" \
+            -t syno-make-px4_drv:7.2-geminilake .
+      - name: build px4_drv.ko
+        run: |
+          mkdir -p out
+          docker run --rm -e BUILD_MODE=module \
+            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" syno-make-px4_drv:7.2-geminilake
+      - name: check outputs
+        run: |
+          set -euo pipefail
+          ls -la out
+          test -s out/px4_drv.ko
+          test ! -e out/it930x-firmware.bin
+          python3 -m json.tool out/build-info.json
+          file out/px4_drv.ko
+      # 公開 artifact に PLEX 由来のファイルやファームウェアが混入していないことを確認する
+      - name: check artifact contents
+        run: tools/check-no-firmware.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module-7.2-geminilake
+          # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
+          path: out/build-info.json
