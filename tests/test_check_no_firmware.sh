@@ -37,6 +37,18 @@ EXTRA_FORBIDDEN_SHA256="$(printf 'dummy-fw' | sha256sum | cut -d' ' -f1)" \
 	check renamed-firmware fail data.dat "dummy-fw"
 check other-content  pass data.dat "other"
 
+# シンボリックリンクは内容を検査できないので拒否する
+mkdir -p "${TMP_ROOT}/symlink"
+echo '{}' > "${TMP_ROOT}/symlink/build-info.json"
+ln -s build-info.json "${TMP_ROOT}/symlink/link.json"
+if bash "${CHECK}" "${TMP_ROOT}/symlink" > "${TMP_ROOT}/symlink.log" 2>&1; then
+	FAIL=$((FAIL + 1)); echo "FAIL - symlink (expected fail, got pass)"
+elif grep -q 'symbolic link' "${TMP_ROOT}/symlink.log"; then
+	PASS=$((PASS + 1)); echo "ok   - symlink"
+else
+	FAIL=$((FAIL + 1)); echo "FAIL - symlink (no symbolic link message)"; cat "${TMP_ROOT}/symlink.log"
+fi
+
 echo
 echo "${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

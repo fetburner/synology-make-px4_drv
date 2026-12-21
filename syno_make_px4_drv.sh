@@ -5,7 +5,10 @@
 #
 #   BUILD_MODE=module    px4_drv.ko と build-info.json を作る（PLEX ドライバ不要）
 #   BUILD_MODE=firmware  it930x-firmware.bin と firmware-info.json を作る（Synology の環境不要）
-#   BUILD_MODE=all       両方を作る（既定。両方が成功した場合だけ成功）
+#   BUILD_MODE=all       両方を作る（両方が成功した場合だけ成功）
+#
+# BUILD_MODE を省略すると、PLEX_DRIVER が指定されていれば all、なければ module になる
+# （PLEX ドライバなしの docker run が従来どおり動くようにするため）。
 #
 # すべての入力は環境変数で指定でき、既定値は再現可能な値に固定している。
 # 途中のどの段階で失敗しても非ゼロで終了する。成果物は一時ディレクトリで生成し、
@@ -13,11 +16,18 @@
 
 set -Eeuo pipefail
 
+# 相対パスを cd && pwd で絶対パスにするため、CDPATH で別のディレクトリに解決されたり
+# cd が標準出力に表示したりしないようにする
+unset CDPATH
+
 # ---------------------------------------------------------------------------
 # 入力（環境変数で上書き可能）
 # ---------------------------------------------------------------------------
 
-BUILD_MODE="${BUILD_MODE:-all}"
+# 省略時は PLEX_DRIVER の有無で決める。all を明示して PLEX_DRIVER がなければ失敗する
+if [ -z "${BUILD_MODE:-}" ]; then
+	if [ -n "${PLEX_DRIVER:-}" ]; then BUILD_MODE=all; else BUILD_MODE=module; fi
+fi
 case "${BUILD_MODE}" in
 	all) BUILD_MODULE=1; BUILD_FIRMWARE=1 ;;
 	module) BUILD_MODULE=1; BUILD_FIRMWARE=0 ;;
@@ -47,6 +57,8 @@ FIRMWARE_OVERWRITE="${FIRMWARE_OVERWRITE:-0}"
 
 BUILD_ENV_ROOT="${BUILD_ENV_ROOT:-/build_env}"
 PX4DRV_BUILD_PATH="${PX4DRV_BUILD_PATH:-${BUILD_ENV_ROOT}/toolkit}"
+# 利用者が OUTPUT_DIR を指定したか（コンテナ外で既定の出力先を作らないために使う）
+OUTPUT_DIR_GIVEN="${OUTPUT_DIR:+1}"
 OUTPUT_DIR="${OUTPUT_DIR:-${PX4DRV_BUILD_PATH}/results_file/px4_drv}"
 
 if [ "${BUILD_MODULE}" = 1 ]; then
@@ -153,6 +165,7 @@ json_bool() {
 # ---------------------------------------------------------------------------
 
 step "check inputs (mode: ${BUILD_MODE})"
+log "build mode: ${BUILD_MODE}"
 [[ "${PX4DRV_REF}" =~ ^[0-9a-f]{40}$ ]] || die "PX4DRV_REF must be a full 40-character commit SHA: '${PX4DRV_REF}'"
 if [ "${BUILD_MODULE}" = 1 ]; then
 	[ -d "${BUILD_ENV_ROOT}" ] || die "build environment not found: ${BUILD_ENV_ROOT}"
@@ -167,12 +180,22 @@ if [ "${BUILD_FIRMWARE}" = 1 ]; then
 	esac
 	[ "${FIRMWARE_OVERWRITE}" = 0 ] || [ "${FIRMWARE_OVERWRITE}" = 1 ] || die "FIRMWARE_OVERWRITE must be 0 or 1"
 fi
+# コンテナ外で既定の出力先（/build_env/...）をホストに作ってしまわないようにする
+if [ -z "${OUTPUT_DIR_GIVEN}" ] && [ ! -d "${PX4DRV_BUILD_PATH}" ]; then
+	die "OUTPUT_DIR is not set and ${PX4DRV_BUILD_PATH} does not exist; set OUTPUT_DIR to the directory for the artifacts"
+fi
 mkdir -p -- "${OUTPUT_DIR}"
+# fwtool などを別のディレクトリで実行するため、パスはすべて絶対パスにする
+OUTPUT_DIR="$(cd -- "${OUTPUT_DIR}" && pwd)"
+if [ "${BUILD_FIRMWARE}" = 1 ]; then
+	PLEX_DRIVER="$(cd -- "$(dirname -- "${PLEX_DRIVER}")" && pwd)/$(basename -- "${PLEX_DRIVER}")"
+fi
 if [ -d "${PX4DRV_BUILD_PATH}" ]; then
 	WORK_DIR="$(mktemp -d "${PX4DRV_BUILD_PATH}/work.XXXXXX")"
 else
 	WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/syno_make_px4_drv.XXXXXX")"
 fi
+WORK_DIR="$(cd -- "${WORK_DIR}" && pwd)"
 # 出力先と同じファイルシステム上に作り、最後の mv を rename で済ませる
 STAGE_DIR="$(mktemp -d "${OUTPUT_DIR}/.stage.XXXXXX")"
 
@@ -183,7 +206,9 @@ git -C "${WORK_DIR}/px4_drv" -c advice.detachedHead=false checkout -q FETCH_HEAD
 px4drv_commit="$(git -C "${WORK_DIR}/px4_drv" rev-parse HEAD)"
 [ "${px4drv_commit}" = "${PX4DRV_REF}" ] || die "fetched commit ${px4drv_commit} differs from ${PX4DRV_REF}"
 px4drv_tree="$(git -C "${WORK_DIR}/px4_drv" rev-parse 'HEAD^{tree}')"
-for d in driver include fwtool; do
+required_dirs=(driver include)
+[ "${BUILD_FIRMWARE}" = 1 ] && required_dirs+=(fwtool)
+for d in "${required_dirs[@]}"; do
 	[ -d "${WORK_DIR}/px4_drv/${d}" ] || die "px4_drv source is missing '${d}/'"
 done
 
@@ -198,7 +223,7 @@ EOF
 }
 
 extract_firmware() {
-	local plex_sys plex_driver_sha256 plex_member="" plex_description fw_sha256 fw_matches_upstream=""
+	local c plex_sys plex_driver_sha256 plex_member="" plex_description fw_sha256 fw_matches_upstream=""
 
 	step "build fwtool"
 	make -C "${WORK_DIR}/px4_drv/fwtool"
@@ -217,7 +242,11 @@ extract_firmware() {
 					|| die "several .sys files in ${PLEX_DRIVER}; set PLEX_ZIP_MEMBER to one of:"$'\n'"${members}"
 				plex_member="${members}"
 			fi
-			unzip -oj "${PLEX_DRIVER}" "${plex_member}" -d "${WORK_DIR}/plex"
+			# unzip はメンバー名をワイルドカードとして解釈するため、文字どおりに照合させる
+			local pattern="${plex_member}"
+			pattern="${pattern//\\/\\\\}"
+			for c in '[' ']' '*' '?'; do pattern="${pattern//"${c}"/\\"${c}"}"; done
+			unzip -oj "${PLEX_DRIVER}" "${pattern}" -d "${WORK_DIR}/plex"
 			plex_sys="${WORK_DIR}/plex/$(basename -- "${plex_member}")"
 			[ -s "${plex_sys}" ] || die "PLEX driver file not found in archive: ${plex_member}"
 			;;
