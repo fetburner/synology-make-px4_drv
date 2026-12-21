@@ -1,2 +1,4 @@
 toolkit/cache/*
 !toolkit/cache/.gitkeep
+__pycache__/
+*.pyc
