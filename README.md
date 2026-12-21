@@ -187,6 +187,7 @@ DSM ごとに `build-info.json` と検査結果 `module-check.json` を artifact
 python3 -I tools/check-module.py --ko px4_drv.ko --target [kernel.release と .config を置いたディレクトリ] --dsm 7.4 --build-info build-info.json
 python3 -I tests/test_check_module.py
 bash tests/test_release.sh
+python3 -I tests/test_release_tools.py
 ```
 
 ### 配布物の検査

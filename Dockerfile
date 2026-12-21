@@ -26,6 +26,15 @@ COPY --from=toolkit_download /tmp/build_env /
 COPY --from=toolkit_download /tmp/toolkit-files.sha256 /toolkit/toolkit-files.sha256
 COPY syno_make_px4_drv.sh /toolkit/script/syno_make_px4_drv.sh
 
+# CI の検査用に、カーネルビルドツリーの kernel.release・.config・Module.symvers だけを取り出すステージ
+#   docker buildx build --target kernel-info --output type=local,dest=target ...
+# Module.symvers は無い場合もあるため、ワイルドカードで任意にしている
+FROM scratch AS kernel-info
+ARG DSM_VER
+ARG KSRC_IN_TOOLKIT=/usr/local/x86_64-pc-linux-gnu/x86_64-pc-linux-gnu/sys-root/usr/lib/modules/DSM-${DSM_VER}/build
+COPY --from=toolkit_download /tmp/build_env${KSRC_IN_TOOLKIT}/include/config/kernel.release /kernel.release
+COPY --from=toolkit_download /tmp/build_env${KSRC_IN_TOOLKIT}/.config /tmp/build_env${KSRC_IN_TOOLKIT}/Module.symver[s] /
+
 # final image
 FROM ${BASE_IMAGE}
 ARG DSM_VER

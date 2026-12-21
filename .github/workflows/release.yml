@@ -1,7 +1,8 @@
 name: Release
 
 # v で始まるタグを push すると、全対象をビルド・検査し、ソース一式からの再ビルドで照合したうえで
-# GitHub Release を公開する。PR と手動実行では同じ検査だけを行い、何も公開しない。
+# GitHub Release を公開する。PR と手動実行では同じ検査だけを行い、Release は作らない。
+# ジョブ間の受け渡しに使う artifact は 1 日で消える（ファームウェアや PLEX のドライバは含まない）。
 on:
   push:
     tags: ["v*"]
@@ -11,156 +12,176 @@ on:
 permissions:
   contents: read
 
-env:
-  PLATFORM: geminilake
-  DSM_VERSIONS: "7.2 7.3 7.4"
-
+# 外部の action はタグではなくコミット SHA で固定する（コメントは対応するタグ）
 jobs:
-  build-and-verify:
+  tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
-      - name: release name
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then name="${GITHUB_REF_NAME}"; else name="dev-${GITHUB_SHA::7}"; fi
-          [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid release name: ${name}"; exit 1; }
-          echo "RELEASE_NAME=${name}" >> "${GITHUB_ENV}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: tests
         run: |
           bash tests/test_syno_make_px4_drv.sh
           bash tests/test_check_no_firmware.sh
           python3 -I tests/test_check_module.py
           bash tests/test_release.sh
-      - name: build and check modules
+          python3 -I tests/test_release_tools.py
+
+  build:
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dsm: ["7.2", "7.3", "7.4"]
+    env:
+      TARGET: dsm${{ matrix.dsm }}-geminilake
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: docker build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: |
+            DSM_VER=${{ matrix.dsm }}
+            PLATFORM=geminilake
+            REPO_SHA=${{ github.sha }}
+          tags: syno-make-px4_drv:${{ env.TARGET }}
+          load: true
+          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
+          cache-to: type=gha,mode=max,scope=toolkit-${{ matrix.dsm }}-geminilake
+      - name: extract target kernel information
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: kernel-info
+          build-args: |
+            DSM_VER=${{ matrix.dsm }}
+            PLATFORM=geminilake
+          outputs: type=local,dest=target
+          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
+      - name: build and check px4_drv.ko
         run: |
-          set -euo pipefail
-          mkdir -p dist
-          for dsm in ${DSM_VERSIONS}; do
-            t="dsm${dsm}-${PLATFORM}"
-            img="syno-make-px4_drv:${dsm}-${PLATFORM}"
-            docker build -f Dockerfile --build-arg DSM_VER="${dsm}" --build-arg PLATFORM="${PLATFORM}" \
-              --build-arg REPO_SHA="${GITHUB_SHA}" -t "${img}" .
-            mkdir -p "out/${t}" "target/${t}"
-            docker run --rm -e BUILD_MODE=module -v "${PWD}/out/${t}:/build_env/toolkit/results_file/px4_drv" "${img}"
-            ksrc="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ksrc"])' "out/${t}/build-info.json")"
-            cid="$(docker create "${img}")"
-            docker cp "${cid}:/build_env${ksrc}/include/config/kernel.release" "target/${t}/kernel.release"
-            docker cp "${cid}:/build_env${ksrc}/.config" "target/${t}/.config"
-            docker cp "${cid}:/build_env${ksrc}/Module.symvers" "target/${t}/Module.symvers" || true
-            docker rm -f "${cid}" > /dev/null
-            python3 -I tools/check-module.py --ko "out/${t}/px4_drv.ko" --target "target/${t}" --dsm "${dsm}" \
-              --build-info "out/${t}/build-info.json" --json "out/${t}/module-check.json"
-            cp "out/${t}/px4_drv.ko" "dist/px4_drv-${t}.ko"
-            cp "out/${t}/build-info.json" "dist/build-info-${t}.json"
-            cp "out/${t}/module-check.json" "dist/module-check-${t}.json"
-          done
-      - name: source bundle and checksums
+          mkdir -p out dist
+          docker run --rm -e BUILD_MODE=module \
+            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${TARGET}"
+          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --dsm "${{ matrix.dsm }}" \
+            --build-info out/build-info.json --json out/module-check.json \
+            --markdown "${GITHUB_STEP_SUMMARY}" --title "DSM ${{ matrix.dsm }} / geminilake"
+          cp out/px4_drv.ko "dist/px4_drv-${TARGET}.ko"
+          cp out/build-info.json "dist/build-info-${TARGET}.json"
+          cp out/module-check.json "dist/module-check-${TARGET}.json"
+          tools/check-no-firmware.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: module-${{ env.TARGET }}
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: module-*
+          path: dist
+          merge-multiple: true
+      - name: release name
         run: |
-          set -euo pipefail
-          ref="$(python3 -c 'import json,glob; print({json.load(open(f))["px4_drv"]["commit"] for f in glob.glob("dist/build-info-*.json")}.pop())')"
-          RELEASE_NAME="${RELEASE_NAME}" tools/make-source-bundle.sh \
-            "dist/px4_drv-synology-${RELEASE_NAME}-source.tar.gz" "${ref}" dist/build-info-*.json
-          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-      - name: check release contents
-        run: tools/check-release.sh dist
-      # 公開前に、配布するソース一式だけからクリーンにビルドし直して照合する
-      - name: rebuild from the source bundle
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then name="${GITHUB_REF_NAME}"; else name="dev-${GITHUB_SHA::7}"; fi
+          [[ "${name}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid release name: ${name}"; exit 1; }
+          echo "RELEASE_NAME=${name}" >> "${GITHUB_ENV}"
+      - name: source bundle, checksums and release check
         run: |
-          set -euo pipefail
-          rm -rf rebuild && mkdir rebuild
-          tar -xzf dist/px4_drv-synology-*-source.tar.gz -C rebuild
-          src="$(echo rebuild/px4_drv-synology-*-source)"
-          nocache=""
-          [ "${GITHUB_REF_TYPE}" = tag ] && nocache="--no-cache"
-          for dsm in ${DSM_VERSIONS}; do
-            t="dsm${dsm}-${PLATFORM}"
-            ref="$(cat "${src}/px4_drv/UPSTREAM_COMMIT")"
-            docker build ${nocache} -f "${src}/synology-make-px4_drv/Dockerfile" \
-              --build-arg DSM_VER="${dsm}" --build-arg PLATFORM="${PLATFORM}" \
-              --build-arg REPO_SHA="$(cat "${src}/synology-make-px4_drv/REPOSITORY_COMMIT")" \
-              --build-arg PX4DRV_REF="${ref}" -t "rebuild:${t}" "${src}/synology-make-px4_drv"
-            mkdir -p "rebuild-out/${t}"
-            docker run --rm -e BUILD_MODE=module -e PX4DRV_SRC_DIR=/input/px4_drv \
-              -v "${PWD}/${src}/px4_drv:/input/px4_drv:ro" \
-              -v "${PWD}/rebuild-out/${t}:/build_env/toolkit/results_file/px4_drv" "rebuild:${t}"
-            python3 -I - "dist/build-info-${t}.json" "rebuild-out/${t}/build-info.json" <<'PY'
-          import json, sys
-          a, b = (json.load(open(p)) for p in sys.argv[1:3])
-          ka, kb = a["artifacts"]["px4_drv.ko"], b["artifacts"]["px4_drv.ko"]
-          for key in ("dsm_version", "platform", "kernel_release", "compiler"):
-              assert a[key] == b[key], (key, a[key], b[key])
-          assert a["px4_drv"]["commit"] == b["px4_drv"]["commit"], "px4_drv commit"
-          assert ka["vermagic"] == kb["vermagic"], ("vermagic", ka["vermagic"], kb["vermagic"])
-          print(f"{a['dsm_version']}: vermagic matches ({ka['vermagic']!r}); "
-                f"SHA-256 {'identical' if ka['sha256'] == kb['sha256'] else 'differs (not bit-for-bit reproducible)'}")
-          PY
-          done
+          ref="$(jq -r '.px4_drv.commit' dist/build-info-*.json | sort -u)"
+          [ "$(wc -l <<< "${ref}")" -eq 1 ] || { echo "targets were built from different px4_drv commits"; exit 1; }
+          tools/make-source-bundle.sh "dist/px4_drv-synology-${RELEASE_NAME}-source.tar.gz" "${ref}" dist/build-info-*.json
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          tools/check-release.sh dist
       - name: release notes
         run: |
-          set -euo pipefail
-          python3 -I - > release-notes.md <<'PY'
-          import glob, json, os
-          name, repo = os.environ["RELEASE_NAME"], os.environ["GITHUB_REPOSITORY"]
-          models = {"geminilake": "DS920+ など"}
-          rows, status = [], []
-          for f in sorted(glob.glob("dist/build-info-*.json")):
-              i = json.load(open(f))
-              t = f"dsm{i['dsm_version']}-{i['platform']}"
-              rows.append(f"| `px4_drv-{t}.ko` | {i['dsm_version']} | {i['platform']} | {models.get(i['platform'], '')} |")
-              c = json.load(open(f"dist/module-check-{t}.json"))
-              status.append(f"| {i['dsm_version']} | {'合格' if c['ok'] else '不合格'}（vermagic `{i['artifacts']['px4_drv.ko']['vermagic'].strip()}`） | 未確認 |")
-          text = open("docs/release/RELEASE_NOTES.md.in").read()
-          text = (text.replace("@TARGET_ROWS@", "\n".join(rows)).replace("@STATUS_ROWS@", "\n".join(status))
-                  .replace("@TAG@", name).replace("@REPOSITORY@", repo))
-          print(text)
-          PY
+          python3 -I tools/make-release-notes.py dist "${RELEASE_NAME}" "${GITHUB_REPOSITORY}" > release-notes.md
           cat release-notes.md >> "${GITHUB_STEP_SUMMARY}"
-          cp release-notes.md dist-notes.md
-      - name: final content check
-        run: tools/check-no-firmware.sh dist
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
           path: |
             dist/
-            dist-notes.md
-          retention-days: 3
+            release-notes.md
+          retention-days: 1
           if-no-files-found: error
 
+  # 公開前に、配布するソース一式だけからクリーンにビルドし直して照合する（タグではキャッシュを使わない）
+  rebuild-from-source:
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dsm: ["7.2", "7.3", "7.4"]
+    env:
+      TARGET: dsm${{ matrix.dsm }}-geminilake
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+      - name: extract the source bundle
+        run: |
+          mkdir rebuild
+          tar -xzf dist/px4_drv-synology-*-source.tar.gz -C rebuild
+          src="$(echo rebuild/px4_drv-synology-*-source)"
+          {
+            echo "SRC=${src}"
+            echo "UPSTREAM_COMMIT=$(cat "${src}/px4_drv/UPSTREAM_COMMIT")"
+            echo "REPOSITORY_COMMIT=$(cat "${src}/synology-make-px4_drv/REPOSITORY_COMMIT")"
+          } >> "${GITHUB_ENV}"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: docker build from the source bundle
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.SRC }}/synology-make-px4_drv
+          build-args: |
+            DSM_VER=${{ matrix.dsm }}
+            PLATFORM=geminilake
+            REPO_SHA=${{ env.REPOSITORY_COMMIT }}
+            PX4DRV_REF=${{ env.UPSTREAM_COMMIT }}
+          tags: rebuild:${{ env.TARGET }}
+          load: true
+          no-cache: ${{ github.ref_type == 'tag' }}
+          cache-from: ${{ github.ref_type != 'tag' && format('type=gha,scope=toolkit-{0}-geminilake', matrix.dsm) || '' }}
+      - name: rebuild px4_drv.ko and compare
+        run: |
+          mkdir -p rebuild-out
+          docker run --rm -e BUILD_MODE=module -e PX4DRV_SRC_DIR=/input/px4_drv \
+            -v "${PWD}/${SRC}/px4_drv:/input/px4_drv:ro" \
+            -v "${PWD}/rebuild-out:/build_env/toolkit/results_file/px4_drv" "rebuild:${TARGET}"
+          python3 -I tools/compare-build-info.py "dist/build-info-${TARGET}.json" rebuild-out/build-info.json \
+            --markdown "${GITHUB_STEP_SUMMARY}"
+
   publish:
-    needs: build-and-verify
+    needs: [package, rebuild-from-source]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: publish-release-${{ github.ref }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
       - name: check release contents again
         run: tools/check-release.sh dist
-      # 下書きで全ファイルを載せてから公開する。途中で失敗したら下書きを消し、バイナリだけが公開されないようにする
-      - name: create draft release with all assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
-            --title "${GITHUB_REF_NAME}" --notes-file dist-notes.md dist/*
-          expected="$(find dist -maxdepth 1 -type f | wc -l)"
-          actual="$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets | length')"
-          [ "${expected}" = "${actual}" ] || { echo "uploaded ${actual} of ${expected} assets"; exit 1; }
-      - name: publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --draft=false
-      - name: delete draft on failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
-            gh release delete "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --yes
-          fi
+      # 下書きに全ファイルを載せ、そろったことを確かめてから公開する（action の既定の動作）。
+      # 途中で失敗した場合は下書きのまま残り、公開されない
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          name: ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true

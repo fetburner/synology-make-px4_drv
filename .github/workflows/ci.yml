@@ -14,13 +14,18 @@ on:
 permissions:
   contents: read
 
+# 外部の action はタグではなくコミット SHA で固定する（コメントは対応するタグ）
 jobs:
   script-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
-        run: shellcheck syno_make_px4_drv.sh tools/*.sh tests/*.sh toolkit/*.sh
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
+        with:
+          version: v0.12.0
+          # collelog 由来の既存スクリプト（このリポジトリのビルドでは使わない）は対象外
+          ignore_paths: dsmsevenpkg backlog
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
       - name: distribution check tests
@@ -30,35 +35,38 @@ jobs:
       - name: TS check tests
         run: python3 -I tests/test_ts_check.py
       - name: release tests
-        run: bash tests/test_release.sh
+        run: |
+          bash tests/test_release.sh
+          python3 -I tests/test_release_tools.py
 
-  # PLEX のドライバを使わずに px4_drv.ko だけをビルドする
+  # PLEX のドライバを使わずに px4_drv.ko だけをビルドする（従来の Dockerfile）
   module-7_2-geminilake:
     needs: script-tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: docker build
-        run: |
-          docker build -f 7.2-geminilake.Dockerfile --build-arg REPO_SHA="${GITHUB_SHA}" \
-            -t syno-make-px4_drv:7.2-geminilake .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: 7.2-geminilake.Dockerfile
+          build-args: REPO_SHA=${{ github.sha }}
+          tags: syno-make-px4_drv:7.2-geminilake
+          load: true
+          cache-from: type=gha,scope=legacy-7.2-geminilake
+          cache-to: type=gha,mode=max,scope=legacy-7.2-geminilake
       - name: build px4_drv.ko
         run: |
           mkdir -p out
           docker run --rm -e BUILD_MODE=module \
             -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" syno-make-px4_drv:7.2-geminilake
-      - name: check outputs
-        run: |
-          set -euo pipefail
-          ls -la out
           test -s out/px4_drv.ko
           test ! -e out/it930x-firmware.bin
-          python3 -m json.tool out/build-info.json
-          file out/px4_drv.ko
       # 公開 artifact に PLEX 由来のファイルやファームウェアが混入していないことを確認する
       - name: check artifact contents
         run: tools/check-no-firmware.sh out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: module-7.2-geminilake
           # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
@@ -76,85 +84,61 @@ jobs:
     name: module ${{ matrix.dsm }}-geminilake
     env:
       DSM: ${{ matrix.dsm }}
-      PLATFORM: geminilake
       IMAGE: syno-make-px4_drv:${{ matrix.dsm }}-geminilake
       PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Toolkit の取得はキャッシュする（内容は toolkit/SHA256SUMS で固定）
       - name: docker build
-        run: |
-          docker build -f Dockerfile \
-            --build-arg DSM_VER="${DSM}" --build-arg PLATFORM="${PLATFORM}" \
-            --build-arg REPO_SHA="${GITHUB_SHA}" \
-            -t "${IMAGE}" .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: |
+            DSM_VER=${{ matrix.dsm }}
+            PLATFORM=geminilake
+            REPO_SHA=${{ github.sha }}
+          tags: ${{ env.IMAGE }}
+          load: true
+          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
+          cache-to: type=gha,mode=max,scope=toolkit-${{ matrix.dsm }}-geminilake
+      - name: extract target kernel information
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: kernel-info
+          build-args: |
+            DSM_VER=${{ matrix.dsm }}
+            PLATFORM=geminilake
+          outputs: type=local,dest=target
+          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
       - name: build px4_drv.ko
         run: |
           mkdir -p out
           docker run --rm -e BUILD_MODE=module -e PX4DRV_REF="${PX4DRV_REF_INPUT}" \
             -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "${IMAGE}"
-      - name: collect target kernel information
-        run: |
-          set -euo pipefail
-          ksrc="$(python3 -c 'import json; print(json.load(open("out/build-info.json"))["ksrc"])')"
-          mkdir -p target
-          cid="$(docker create "${IMAGE}")"
-          trap 'docker rm -f "${cid}" > /dev/null' EXIT
-          docker cp "${cid}:/build_env${ksrc}/include/config/kernel.release" target/kernel.release
-          docker cp "${cid}:/build_env${ksrc}/.config" target/.config
-          docker cp "${cid}:/build_env${ksrc}/Module.symvers" target/Module.symvers \
-            || echo "::warning::Module.symvers not found in ${ksrc}; undefined symbols are not checked"
-          ls -la target
       - name: check module against target
         run: |
           python3 -I tools/check-module.py --ko out/px4_drv.ko --target target \
-            --dsm "${DSM}" --build-info out/build-info.json --json out/module-check.json
-      # 検査が取り違えを検出できることを、意図的に別の DSM を期待させて確かめる
+            --dsm "${DSM}" --build-info out/build-info.json --json out/module-check.json \
+            --markdown "${GITHUB_STEP_SUMMARY}" --title "DSM ${DSM} / geminilake"
+      # 検査が取り違えを検出できることを、意図的に別の DSM・別のカーネルを期待させて確かめる
       - name: check that a wrong target is rejected
         run: |
-          if python3 -I tools/check-module.py --ko out/px4_drv.ko --target target \
-              --dsm "0.0" --build-info out/build-info.json > /dev/null; then
-            echo "::error::check-module.py accepted a wrong DSM version"
-            exit 1
-          fi
           mkdir -p wrong-target
           cp target/.config wrong-target/.config
           echo "0.0.0+" > wrong-target/kernel.release
+          if python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --dsm 0.0 \
+              --build-info out/build-info.json > /dev/null; then
+            echo "::error::check-module.py accepted a wrong DSM version"; exit 1
+          fi
           if python3 -I tools/check-module.py --ko out/px4_drv.ko --target wrong-target > /dev/null; then
-            echo "::error::check-module.py accepted a wrong kernel release"
-            exit 1
+            echo "::error::check-module.py accepted a wrong kernel release"; exit 1
           fi
       - name: check artifact contents
         if: always()
         run: tools/check-no-firmware.sh out
-      - name: summary
-        if: always()
-        run: |
-          python3 -I - <<'PY' >> "${GITHUB_STEP_SUMMARY}"
-          import json, os
-          dsm = os.environ["DSM"]
-          try:
-              r = json.load(open("out/module-check.json"))
-          except (OSError, ValueError):
-              r = None
-          try:
-              info = json.load(open("out/build-info.json"))
-          except (OSError, ValueError):
-              info = {}
-          print(f"### DSM {dsm} / {os.environ['PLATFORM']}")
-          print()
-          print("| 項目 | 結果 |")
-          print("| --- | --- |")
-          print(f"| CI での検査 | {'PASS' if r and r['ok'] else 'FAIL'} |")
-          print("| 実機での確認 | 未確認（CI の検査ではロード可否や受信品質は確認できません） |")
-          print(f"| カーネル | {info.get('kernel_release', '?')} |")
-          print(f"| vermagic | `{(r or {}).get('vermagic', '?')}` |")
-          print(f"| px4_drv | `{info.get('px4_drv', {}).get('commit', '?')}` |")
-          print()
-          if r:
-              for c in r["checks"]:
-                  print(f"- {'✅' if c['ok'] else '❌'} {c['check']}: {c['detail']}")
-          PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: module-${{ matrix.dsm }}-geminilake

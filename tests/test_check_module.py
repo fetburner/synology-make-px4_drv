@@ -93,12 +93,15 @@ def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMV
     info_path = os.path.join(d, "build-info.json")
     json.dump(info, open(info_path, "w"))
     out_json = os.path.join(d, "result.json")
+    md = os.path.join(d, "summary.md")
     p = subprocess.run([sys.executable, "-I", CHECK, "--ko", ko_path, "--target", target, "--dsm", dsm,
-                        "--build-info", info_path, "--json", out_json],
+                        "--build-info", info_path, "--json", out_json, "--markdown", md, "--title", name],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     ok = p.returncode == 0
     result = json.load(open(out_json)) if os.path.exists(out_json) else None
-    passed = ok == expect_ok and result is not None and result["ok"] == ok
+    summary = open(md, encoding="utf-8").read() if os.path.exists(md) else ""
+    passed = (ok == expect_ok and result is not None and result["ok"] == ok
+              and ("| CI での検査 | %s |" % ("PASS" if ok else "FAIL")) in summary and "実機での確認 | 未確認" in summary)
     print("%s - %s (exit %d, expected %s)" % ("ok  " if passed else "FAIL", name, p.returncode,
                                               "pass" if expect_ok else "fail"))
     if not passed:
