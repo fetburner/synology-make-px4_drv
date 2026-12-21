@@ -53,7 +53,8 @@ def mk(name, members):
 mk("plex.zip", ["pxw3u4_BDA_ver1x64/PXW3U4.sys", "pxw3u4_BDA_ver1x64/readme.txt"])
 mk("plex-two.zip", ["x64/PXW3U4.sys", "x86/PXW3U4.sys"])
 mk("plex-none.zip", ["readme.txt"])
-mk("plex-bracket.zip", ["x64[1]/PXW3U4.sys", "x641/PXW3U4.sys"])
+# ワイルドカードとして解釈されると一致するものがなくなるよう、身代わりは入れない
+mk("plex-bracket.zip", ["x64[1]/PXW3U4.sys"])
 PY
 	printf 'dummy driver bytes' > "${FX}/PXW3U4.sys"
 	printf 'not a driver' > "${FX}/driver.exe"
@@ -259,6 +260,20 @@ if [ "${STATUS}" -eq 0 ] && check_info firmware && [ -s "${OUT}/it930x-firmware.
 	ok "firmware-relative: relative PLEX_DRIVER, OUTPUT_DIR and TMPDIR work"
 else
 	ng "firmware-relative: expected success with relative paths (exit ${STATUS})"
+fi
+
+# firmware: CDPATH が設定されていても、相対パスは実行時のディレクトリ基準で解決する
+CDP="${TMP_ROOT}/cdp"
+mkdir -p "${CDP}/out/fw" "${CDP}/tmp" "${TMP_ROOT}/cdp-cwd/tmp"
+cp "${FX}/plex.zip" "${TMP_ROOT}/cdp-cwd/plex.zip"
+RUN_CWD="${TMP_ROOT}/cdp-cwd" run_case firmware-cdpath BUILD_MODE=firmware PLEX_DRIVER=plex.zip \
+	OUTPUT_DIR=out/fw TMPDIR=tmp BUILD_ENV_ROOT="${TMP_ROOT}/no-build-env" CDPATH="${CDP}"
+OUT="${TMP_ROOT}/cdp-cwd/out/fw"
+if [ "${STATUS}" -eq 0 ] && check_info firmware && [ -s "${OUT}/it930x-firmware.bin" ] \
+	&& [ -z "$(find "${CDP}" -type f)" ]; then
+	ok "firmware-cdpath: relative paths ignore CDPATH"
+else
+	ng "firmware-cdpath: expected artifacts under the cwd and nothing under CDPATH (exit ${STATUS})"
 fi
 
 # firmware: メンバー名の [ ] * ? をワイルドカードとして扱わない
