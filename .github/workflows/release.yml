@@ -69,6 +69,10 @@ jobs:
             cp "out/${t}/px4_drv.ko" "dist/px4_drv-${t}.ko"
             cp "out/${t}/build-info.json" "dist/build-info-${t}.json"
             cp "out/${t}/module-check.json" "dist/module-check-${t}.json"
+            # 3 つの DSM のイメージとビルドキャッシュを 1 台のランナーに置くとディスクが足りないため、毎回消す
+            docker image rm "${img}" > /dev/null
+            docker builder prune -af > /dev/null
+            df -h / | tail -1
           done
       - name: source bundle and checksums
         run: |
@@ -87,8 +91,8 @@ jobs:
           tar -xzf dist/px4_drv-synology-*-source.tar.gz -C rebuild
           src="$(echo rebuild/px4_drv-synology-*-source)"
           # ソース一式には Toolkit を含めないので、照合済みのファイルを context に渡してダウンロードを省く
-          # （ダウンロード用ステージが toolkit/SHA256SUMS で照合し直す）
-          cp toolkit/cache/*.txz "${src}/synology-make-px4_drv/toolkit/cache/"
+          # （ダウンロード用ステージが toolkit/SHA256SUMS で照合し直す。ディスクを使わないようハードリンクにする）
+          ln -- toolkit/cache/*.txz "${src}/synology-make-px4_drv/toolkit/cache/"
           nocache=""
           [ "${GITHUB_REF_TYPE}" = tag ] && nocache="--no-cache"
           for dsm in ${DSM_VERSIONS}; do
@@ -113,6 +117,8 @@ jobs:
           print(f"{a['dsm_version']}: vermagic matches ({ka['vermagic']!r}); "
                 f"SHA-256 {'identical' if ka['sha256'] == kb['sha256'] else 'differs (not bit-for-bit reproducible)'}")
           PY
+            docker image rm "rebuild:${t}" > /dev/null
+            docker builder prune -af > /dev/null
           done
       - name: release notes
         run: |
