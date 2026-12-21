@@ -39,9 +39,12 @@ jobs:
         run: |
           bash tests/test_release.sh
           python3 -I tests/test_release_tools.py
+      - name: toolkit fetch tests
+        run: bash tests/test_fetch_toolkit.sh
 
   # PLEX のドライバを使わずに px4_drv.ko だけをビルドする（従来の Dockerfile）
-  module-7_2-geminilake:
+  module-7_2-geminilake-dsmpkg-env:
+    name: module 7.2-geminilake (dsmpkg-env)
     needs: script-tests
     runs-on: ubuntu-latest
     steps:
@@ -69,7 +72,7 @@ jobs:
         run: tools/check-no-firmware.sh out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: module-7.2-geminilake
+          name: module-7.2-geminilake-dsmpkg-env
           # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
           path: out/build-info.json
 
@@ -85,12 +88,24 @@ jobs:
     name: module ${{ matrix.dsm }}-geminilake
     env:
       DSM: ${{ matrix.dsm }}
+      PLATFORM: geminilake
       IMAGE: syno-make-px4_drv:${{ matrix.dsm }}-geminilake
       PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Toolkit の取得はキャッシュする（内容は toolkit/SHA256SUMS で固定）
+      # Synology の配布サーバーから毎回取得しないよう、照合済みの .txz をキャッシュする。
+      # キャッシュは toolkit/cache/ に置かれ、docker build の context からダウンロード用ステージに渡る
+      # （最終イメージにも artifact にも入らない）。SHA256SUMS が変わるとキャッシュも作り直す
+      - name: cache toolkit files
+        id: toolkit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: toolkit/cache
+          key: toolkit-${{ matrix.dsm }}-geminilake-${{ hashFiles('toolkit/SHA256SUMS') }}
+      - name: download toolkit files
+        if: steps.toolkit-cache.outputs.cache-hit != 'true'
+        run: bash toolkit/fetch-toolkit.sh --download-only "${DSM}" "${PLATFORM}" toolkit/SHA256SUMS toolkit/cache
       - name: docker build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -101,8 +116,7 @@ jobs:
             REPO_SHA=${{ github.event.pull_request.head.sha || github.sha }}
           tags: ${{ env.IMAGE }}
           load: true
-          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
-          cache-to: type=gha,mode=max,scope=toolkit-${{ matrix.dsm }}-geminilake
+      # 同じ builder のキャッシュから、ビルドに使ったカーネルの情報だけを取り出す
       - name: extract target kernel information
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -112,12 +126,27 @@ jobs:
             DSM_VER=${{ matrix.dsm }}
             PLATFORM=geminilake
           outputs: type=local,dest=target
-          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
       - name: build px4_drv.ko
         run: |
           mkdir -p out
           docker run --rm -e BUILD_MODE=module -e PX4DRV_REF="${PX4DRV_REF_INPUT}" \
             -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "${IMAGE}"
+      - name: check outputs
+        run: |
+          set -euo pipefail
+          test -s out/px4_drv.ko
+          test ! -e out/it930x-firmware.bin
+          python3 -I - <<'PY'
+          import json, os
+          info = json.load(open("out/build-info.json"))
+          dsm = os.environ["DSM"]
+          assert info["dsm_version"] == dsm, info["dsm_version"]
+          assert info["platform"] == os.environ["PLATFORM"], info["platform"]
+          assert info["ksrc"].endswith(f"/DSM-{dsm}/build"), info["ksrc"]
+          assert len(info["toolkit_files"]) == 3, info["toolkit_files"]
+          assert info["toolkit_verified"] is True, info["toolkit_files"]
+          print(info["kernel_release"], "|", info["artifacts"]["px4_drv.ko"]["vermagic"], "|", info["compiler"])
+          PY
       - name: check module against target
         run: |
           python3 -I tools/check-module.py --ko out/px4_drv.ko --target target \

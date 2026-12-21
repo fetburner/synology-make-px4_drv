@@ -25,6 +25,7 @@ jobs:
           python3 -I tests/test_check_module.py
           bash tests/test_release.sh
           python3 -I tests/test_release_tools.py
+          bash tests/test_fetch_toolkit.sh
 
   build:
     needs: tests
@@ -36,6 +37,17 @@ jobs:
       TARGET: dsm${{ matrix.dsm }}-geminilake
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # 照合済みの Toolkit の .txz をキャッシュし、toolkit/cache/ から docker build の context に渡す
+      # （ダウンロード用ステージが toolkit/SHA256SUMS で照合し直す）
+      - name: cache toolkit files
+        id: toolkit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: toolkit/cache
+          key: toolkit-${{ matrix.dsm }}-geminilake-${{ hashFiles('toolkit/SHA256SUMS') }}
+      - name: download toolkit files
+        if: steps.toolkit-cache.outputs.cache-hit != 'true'
+        run: bash toolkit/fetch-toolkit.sh --download-only "${{ matrix.dsm }}" geminilake toolkit/SHA256SUMS toolkit/cache
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: docker build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -47,8 +59,6 @@ jobs:
             REPO_SHA=${{ github.sha }}
           tags: syno-make-px4_drv:${{ env.TARGET }}
           load: true
-          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
-          cache-to: type=gha,mode=max,scope=toolkit-${{ matrix.dsm }}-geminilake
       - name: extract target kernel information
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -58,7 +68,6 @@ jobs:
             DSM_VER=${{ matrix.dsm }}
             PLATFORM=geminilake
           outputs: type=local,dest=target
-          cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
       - name: build and check px4_drv.ko
         run: |
           mkdir -p out dist
@@ -125,7 +134,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            tools
+            toolkit
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
@@ -139,6 +150,19 @@ jobs:
             echo "UPSTREAM_COMMIT=$(cat "${src}/px4_drv/UPSTREAM_COMMIT")"
             echo "REPOSITORY_COMMIT=$(cat "${src}/synology-make-px4_drv/REPOSITORY_COMMIT")"
           } >> "${GITHUB_ENV}"
+      # ソース一式には Toolkit を含めないため、build ジョブで照合済みの .txz を context に渡して
+      # ダウンロードを省く（ダウンロード用ステージが SHA256SUMS で照合し直す。無ければ取得する）
+      - name: restore toolkit files
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: toolkit/cache
+          key: toolkit-${{ matrix.dsm }}-geminilake-${{ hashFiles('toolkit/SHA256SUMS') }}
+      - name: pass toolkit files to the build context
+        run: |
+          shopt -s nullglob
+          files=(toolkit/cache/*.txz)
+          [ "${#files[@]}" -gt 0 ] && cp -- "${files[@]}" "${SRC}/synology-make-px4_drv/toolkit/cache/"
+          ls -la "${SRC}/synology-make-px4_drv/toolkit/cache/"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: docker build from the source bundle
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -152,7 +176,6 @@ jobs:
           tags: rebuild:${{ env.TARGET }}
           load: true
           no-cache: ${{ github.ref_type == 'tag' }}
-          cache-from: ${{ github.ref_type != 'tag' && format('type=gha,scope=toolkit-{0}-geminilake', matrix.dsm) || '' }}
       - name: rebuild px4_drv.ko and compare
         run: |
           mkdir -p rebuild-out

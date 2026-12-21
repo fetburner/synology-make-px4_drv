@@ -23,6 +23,8 @@ PASS=0
 FAIL=0
 FAKE_SHA=""
 NO_FWTOOL_SHA=""
+SUM_A="$(printf 'a%.0s' $(seq 64))"
+SUM_B="$(printf 'b%.0s' $(seq 64))"
 
 # ---------------------------------------------------------------------------
 # フィクスチャとモック
@@ -123,7 +125,7 @@ run_case() {
 		echo '{"stale":true}' > "${OUT}/build-info.json"
 		echo '{"stale":true}' > "${OUT}/firmware-info.json"
 	fi
-	printf '%s  %s\n' aaaa base_env-7.2.txz bbbb ds.geminilake-7.2.dev.txz > "${CASE_DIR}/toolkit-files.sha256"
+	printf '%s  %s  verified\n' "${SUM_A}" base_env-7.2.txz "${SUM_B}" ds.geminilake-7.2.dev.txz > "${CASE_DIR}/toolkit-files.sha256"
 	(cd -- "${RUN_CWD:-${PWD}}" && env -i HOME="${CASE_DIR}" PATH="${TMP_ROOT}/bin:/usr/local/bin:/usr/bin:/bin" \
 		BUILD_ENV_ROOT="${CASE_DIR}/root" KSRC=/ksrc DSM_VER=7.2 DSM_PLATFORM=geminilake \
 		TOOLKIT_IMAGE=test/toolkit@sha256:abc TOOLKIT_FILES="${CASE_DIR}/toolkit-files.sha256" BASE_IMAGE=test/base@sha256:def REPO_SHA=feedface \
@@ -165,9 +167,9 @@ expect_failure() {
 # build-info.json / firmware-info.json の中身を検査する
 #   $1: 検査するもの（module, firmware）
 check_info() {
-	python3 -I - "$1" "${OUT}" "${FAKE_SHA}" <<'PY'
+	python3 -I - "$1" "${OUT}" "${FAKE_SHA}" "${SUM_A}" "${SUM_B}" <<'PY'
 import hashlib, json, os, sys
-what, out, sha = sys.argv[1:4]
+what, out, sha, sum_a, sum_b = sys.argv[1:6]
 def h(name):
     return hashlib.sha256(open(os.path.join(out, name), "rb").read()).hexdigest()
 if what == "module":
@@ -176,7 +178,11 @@ if what == "module":
     assert info["platform"] == "geminilake"
     assert info["toolkit_image"] == "test/toolkit@sha256:abc"
     assert info["base_image"] == "test/base@sha256:def"
-    assert info["toolkit_files"] == [{"name": "base_env-7.2.txz", "sha256": "aaaa"}, {"name": "ds.geminilake-7.2.dev.txz", "sha256": "bbbb"}]
+    assert info["toolkit_files"] == [
+        {"name": "base_env-7.2.txz", "sha256": sum_a, "verified": True},
+        {"name": "ds.geminilake-7.2.dev.txz", "sha256": sum_b, "verified": True},
+    ]
+    assert info["toolkit_verified"] is True
     assert info["kernel_release"] == "4.4.302+"
     assert info["compiler"].startswith("x86_64-pc-linux-gnu-gcc")
     assert info["repository_sha"] == "feedface"
@@ -339,6 +345,49 @@ if [ "${STATUS}" -eq 0 ] && check_info module && grep -q '"source": "directory"'
 else
 	ng "module-from-dir: expected success from PX4DRV_SRC_DIR (exit ${STATUS})"
 fi
+
+# Toolkit の記録: 未検証のファイルがあれば toolkit_verified は false、各ファイルの verified に反映される
+printf '%s  %s  verified\n%s  %s  unverified\n' "${SUM_A}" base_env-7.2.txz "${SUM_B}" ds.geminilake-7.2.dev.txz > "${TMP_ROOT}/unverified.sha256"
+run_case toolkit-unverified BUILD_MODE=module PLEX_DRIVER= TOOLKIT_FILES="${TMP_ROOT}/unverified.sha256"
+if [ "${STATUS}" -eq 0 ] && python3 -I - "${OUT}/build-info.json" <<'PY'
+import json, sys
+info = json.load(open(sys.argv[1]))
+assert info["toolkit_verified"] is False
+assert [f["verified"] for f in info["toolkit_files"]] == [True, False], info["toolkit_files"]
+PY
+then
+	ok "toolkit-unverified: an unverified file is recorded and toolkit_verified is false"
+else
+	ng "toolkit-unverified: expected verified=false in build-info.json (exit ${STATUS})"
+fi
+
+# TOOLKIT_FILES なし（従来の Dockerfile）: toolkit_verified は null、toolkit_files は空
+run_case toolkit-legacy BUILD_MODE=module PLEX_DRIVER= TOOLKIT_FILES=
+if [ "${STATUS}" -eq 0 ] && python3 -I - "${OUT}/build-info.json" <<'PY'
+import json, sys
+info = json.load(open(sys.argv[1]))
+assert info["toolkit_verified"] is None
+assert info["toolkit_files"] == []
+PY
+then
+	ok "toolkit-legacy: without TOOLKIT_FILES, toolkit_verified is null and toolkit_files is empty"
+else
+	ng "toolkit-legacy: expected toolkit_verified null (exit ${STATUS})"
+fi
+
+# 記録の形式が不正ならビルドを止める
+bad_record() {
+	printf '%s\n' "$2" > "${TMP_ROOT}/$1.sha256"
+	expect_failure "$1" BUILD_MODE=module PLEX_DRIVER= TOOLKIT_FILES="${TMP_ROOT}/$1.sha256"
+	grep -q "$3" "${CASE_DIR}/log" || ng "$1: expected '$3' in the log"
+}
+bad_record toolkit-bad-sha     "aaaa  base_env-7.2.txz  verified" 'malformed SHA-256'
+bad_record toolkit-upper-sha   "${SUM_A^^}  base_env-7.2.txz  verified" 'malformed SHA-256'
+bad_record toolkit-no-status   "${SUM_A}  base_env-7.2.txz" 'malformed status'
+bad_record toolkit-bad-status  "${SUM_A}  base_env-7.2.txz  ok" 'malformed status'
+bad_record toolkit-extra-field "${SUM_A}  base_env-7.2.txz  verified  x" 'extra fields'
+bad_record toolkit-bad-name    "${SUM_A}  a\"b.txz  verified" 'malformed file name'
+bad_record toolkit-empty-list  "" 'no toolkit files listed'
 
 # 失敗の伝播（共通）
 expect_failure bad-mode          BUILD_MODE=everything
