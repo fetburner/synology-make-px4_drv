@@ -9,6 +9,7 @@
 #   - 名前が *.sys・*.zip・*.bin（大文字小文字を問わない）
 #   - 内容が既知のファームウェアと同じ（上流 etc/it930x-firmware.bin を含む）
 #   - Windows の実行形式（先頭が "MZ"）
+#   - シンボリックリンク（リンク先の内容を検査できないため）
 
 set -Eeuo pipefail
 
@@ -26,8 +27,11 @@ readonly KNOWN_FIRMWARE_SHA256
 found=0
 while IFS= read -r -d '' f; do
 	reason=""
+	if [ -L "${f}" ]; then
+		reason="symbolic link"
+	fi
 	case "${f,,}" in
-		*.sys|*.zip|*.bin) reason="forbidden file type" ;;
+		*.sys|*.zip|*.bin) [ -n "${reason}" ] || reason="forbidden file type" ;;
 	esac
 	if [ -z "${reason}" ]; then
 		sum="$(sha256sum -- "${f}" | cut -d' ' -f1)"
@@ -42,7 +46,7 @@ while IFS= read -r -d '' f; do
 		echo "NOT ALLOWED (${reason}): ${f}" >&2
 		found=1
 	fi
-done < <(find "$@" -type f -print0)
+done < <(find "$@" \( -type f -o -type l \) -print0)
 
 if [ "${found}" -ne 0 ]; then
 	exit 1

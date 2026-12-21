@@ -47,14 +47,17 @@ docker build -t collelog/syno-make-px4_drv --build-arg REPO_SHA=$(git rev-parse 
 | --- | --- | --- |
 | `module` | `px4_drv.ko`、`build-info.json` | Docker イメージのみ |
 | `firmware` | `it930x-firmware.bin`、`firmware-info.json` | PLEX 公式ドライバ（下記） |
-| `all`（既定） | 上の両方 | PLEX 公式ドライバ（下記） |
+| `all` | 上の両方 | PLEX 公式ドライバ（下記） |
+
+`BUILD_MODE` を省略した場合は、`PLEX_DRIVER` を指定していれば `all`、指定していなければ `module` として動きます（実際に選ばれたモードはログに表示されます）。
+`BUILD_MODE=all` を明示して `PLEX_DRIVER` がなければ失敗します。
 
 モジュールだけをビルドする場合（イメージ名は手順 3 で付けたもの）:
 ```
 docker run --rm --name syno-make-px4_drv -e BUILD_MODE=module -v [出力先(ホスト側フルパス)]:/build_env/toolkit/results_file/px4_drv syno-make-px4_drv:7.4-geminilake
 echo $?
 ```
-ファームウェアも抽出する場合は、入手したドライバをコンテナに渡します。
+ファームウェアも抽出する場合は、入手したドライバをコンテナに渡します（`PLEX_DRIVER` を指定すれば `BUILD_MODE` は省略できます）。
 ```
 docker run --rm --name syno-make-px4_drv -v [出力先(ホスト側フルパス)]:/build_env/toolkit/results_file/px4_drv \
   -v [ドライバのZIP(ホスト側フルパス)]:/input/driver.zip:ro -e PLEX_DRIVER=/input/driver.zip syno-make-px4_drv:7.4-geminilake
@@ -100,6 +103,7 @@ git clone https://github.com/fetburner/synology-make-px4_drv.git
 cd synology-make-px4_drv
 BUILD_MODE=firmware PLEX_DRIVER=[入手したZIPまたは.sys] OUTPUT_DIR=./firmware ./syno_make_px4_drv.sh
 ```
+コンテナの外で実行する場合は `OUTPUT_DIR` の指定が必須です（省略するとコンテナ内の既定の出力先を作らずに失敗します）。相対パスも指定できます。
 ZIP に `.sys` が複数入っている場合は、`PLEX_ZIP_MEMBER=[ZIP内のパス]` で 1 つを指定します。
 特定の製品のドライバであることを確かめたい場合は、`PLEX_DRIVER_DESCRIPTION=PX-W3U4` のように指定します。
 
