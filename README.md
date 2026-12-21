@@ -28,8 +28,17 @@ docker build -t syno-make-px4_drv:7.2-geminilake --build-arg DSM_VER=7.2 --build
 取得した Toolkit のファイルは [`toolkit/SHA256SUMS`](toolkit/SHA256SUMS) と照合し、載っていないファイルや内容の異なるファイルではビルドを止めます。
 geminilake と geminilakenk は別のプラットフォームです。DS920+ は geminilake です。
 
-ほかの DSM バージョンやプラットフォームの組み合わせを追加するときは、`--build-arg TOOLKIT_ALLOW_UNPINNED=1` を付けてビルドするとファイルの SHA-256 が表示されます。
-その値を `toolkit/SHA256SUMS` に追加してください。
+ダウンロードは失敗時に再試行し（`TOOLKIT_RETRIES`、`TOOLKIT_RETRY_DELAY`）、転送が止まった場合（1 KiB/s 未満が `TOOLKIT_STALL_TIMEOUT` 秒（既定 60）続いたとき）も打ち切って再試行し、途中まで取得したファイルは続きから再開します。
+存在しない DSM バージョンとプラットフォームの組み合わせ（HTTP 404）は再試行せずにすぐ失敗します。
+`toolkit/cache/` に `<ファイル名>.txz` を置いておくと、ダウンロードの代わりに使います。
+キャッシュのファイルも `toolkit/SHA256SUMS` と照合し、一致しなければ再取得せずに失敗します（`toolkit/cache/` の中身は git に入りません）。
+CI では、ダウンロードだけを行う `bash toolkit/fetch-toolkit.sh --download-only [DSMバージョン] [プラットフォーム] toolkit/SHA256SUMS toolkit/cache` の結果をキャッシュしています。
+
+##### ほかの組み合わせを追加する
+`--build-arg TOOLKIT_ALLOW_UNPINNED=1` を付けてビルドするとファイルの SHA-256 が表示されるので、その値を `toolkit/SHA256SUMS` に追加してください。
+ただし、これだけで動くのは、Toolkit が geminilake と同じ x86_64 のレイアウト（`/usr/local/x86_64-pc-linux-gnu/...`）の x86_64 プラットフォームに限ります。
+`syno_make_px4_drv.sh` は `CROSS_COMPILE`、`ARCH`、`KSRC` の既定値をこのレイアウトにしています。
+ほかのプラットフォームでは、Dockerfile に専用の指定がないため、`docker run -e CROSS_COMPILE=... -e ARCH=... -e KSRC=...` で上書きしてください（`KSRC` は `/build_env` の中でのパスです）。
 
 #### そのほかの機種・DSM バージョンの場合
 ```
@@ -143,6 +152,9 @@ docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSH
 ### build-info.json と firmware-info.json
 `build-info.json`（モジュール）には次の情報を記録します。
 - DSM バージョン、プラットフォーム、親イメージ（Toolkit）の識別子、取得した Toolkit ファイルの SHA-256
+  - 共通 `Dockerfile` では `toolkit_image` は `synology-toolkit-txz [DSM] [プラットフォーム]` という説明用の文字列で、Docker イメージではありません。実際の取得元は `toolkit_files` で確認してください
+  - `toolkit_files` の各ファイルには `"verified"` があり、`toolkit/SHA256SUMS` と照合できたら `true`、載っていなくて `TOOLKIT_ALLOW_UNPINNED=1` で受け入れたものは `false` です
+  - `toolkit_verified` はすべて照合できたときだけ `true`、1 つでも照合できていなければ `false` です。従来の `<DSM>-<アーキテクチャ>.Dockerfile` ではファイルの記録がないため `null`（`toolkit_files` は空）です
 - カーネルリリース、カーネルビルドツリーのパス、クロスコンパイラの版
 - このリポジトリと px4_drv のコミット SHA、px4_drv のツリー SHA
 - `px4_drv.ko` の vermagic と SHA-256
@@ -155,8 +167,10 @@ docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSH
 ```
 bash tests/test_syno_make_px4_drv.sh
 bash tests/test_check_no_firmware.sh
+bash tests/test_fetch_toolkit.sh
 ```
 ツールチェインやネットワークを使わずに、モードごとに各段階の失敗が非ゼロ終了になり、前回の成果物を成功と誤認しないことを確認します。
+`test_fetch_toolkit.sh` は Toolkit の取得・照合・キャッシュ・再試行を、`file://` とローカルの HTTP サーバーで確かめます。
 PLEX の実データや抽出済みファームウェアはテストに含めていません。
 
 ### CI でのモジュール検査
