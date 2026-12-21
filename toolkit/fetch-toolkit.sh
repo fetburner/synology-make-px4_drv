@@ -29,7 +29,9 @@ missing=0
 for f in "${files[@]}"; do
 	name="${f##*/}"
 	echo "downloading ${DSM_VER}/${f}" >&2
-	curl -fsSL --retry 3 -o "${work}/${name}" "${BASE_URL}/${DSM_VER}/${f}"
+	# Synology の配布サーバーは転送の途中で接続を切ることがあるため、どのエラーでも再試行し、
+	# 取得済みの部分から再開する（内容は下で SHA-256 を照合する）
+	curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -C - -o "${work}/${name}" "${BASE_URL}/${DSM_VER}/${f}"
 	actual="$(sha256sum "${work}/${name}" | cut -d' ' -f1)"
 	expected="$(awk -v n="${name}" '$2 == n || $2 == "*" n { print $1 }' "${SUMS}")"
 	echo "${actual}  ${name}" >> "${RECORD}"
