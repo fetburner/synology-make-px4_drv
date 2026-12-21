@@ -28,8 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: docker build
+        env:
+          # pull_request では GITHUB_SHA が一時的なマージコミットになるため、PR の先頭を記録する
+          REPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          docker build -f 7.2-geminilake.Dockerfile --build-arg REPO_SHA="${GITHUB_SHA}" \
+          docker build -f 7.2-geminilake.Dockerfile --build-arg REPO_SHA="${REPO_SHA}" \
             -t syno-make-px4_drv:7.2-geminilake .
       - name: build px4_drv.ko
         run: |
