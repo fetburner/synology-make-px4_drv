@@ -53,6 +53,8 @@ def mk(name, members):
 mk("plex.zip", ["pxw3u4_BDA_ver1x64/PXW3U4.sys", "pxw3u4_BDA_ver1x64/readme.txt"])
 mk("plex-two.zip", ["x64/PXW3U4.sys", "x86/PXW3U4.sys"])
 mk("plex-none.zip", ["readme.txt"])
+# ワイルドカードとして解釈されると一致するものがなくなるよう、身代わりは入れない
+mk("plex-bracket.zip", ["x64[1]/PXW3U4.sys"])
 PY
 	printf 'dummy driver bytes' > "${FX}/PXW3U4.sys"
 	printf 'not a driver' > "${FX}/driver.exe"
@@ -122,13 +124,13 @@ run_case() {
 		echo '{"stale":true}' > "${OUT}/firmware-info.json"
 	fi
 	printf '%s  %s\n' aaaa base_env-7.2.txz bbbb ds.geminilake-7.2.dev.txz > "${CASE_DIR}/toolkit-files.sha256"
-	env -i HOME="${CASE_DIR}" PATH="${TMP_ROOT}/bin:/usr/local/bin:/usr/bin:/bin" \
+	(cd -- "${RUN_CWD:-${PWD}}" && env -i HOME="${CASE_DIR}" PATH="${TMP_ROOT}/bin:/usr/local/bin:/usr/bin:/bin" \
 		BUILD_ENV_ROOT="${CASE_DIR}/root" KSRC=/ksrc DSM_VER=7.2 DSM_PLATFORM=geminilake \
 		TOOLKIT_IMAGE=test/toolkit@sha256:abc TOOLKIT_FILES="${CASE_DIR}/toolkit-files.sha256" BASE_IMAGE=test/base@sha256:def REPO_SHA=feedface \
 		PX4DRV_REF="${FAKE_SHA}" PX4DRV_URL="file://${FX}/px4_drv.git" \
 		PLEX_DRIVER="${FX}/plex.zip" FIRMWARE_OVERWRITE=1 \
 		MOCK_CHROOT_MARKER="${CASE_DIR}/chroot-called" \
-		"$@" bash "${SCRIPT}" > "${CASE_DIR}/log" 2>&1
+		"$@" bash "${SCRIPT}" > "${CASE_DIR}/log" 2>&1)
 	STATUS=$?
 }
 
@@ -249,6 +251,74 @@ else
 	ng "firmware-member: expected success with PLEX_ZIP_MEMBER (exit ${STATUS})"
 fi
 
+# firmware: PLEX_DRIVER・OUTPUT_DIR・TMPDIR を相対パスで指定しても、別ディレクトリで動く fwtool が成果物を書ける
+REL="${TMP_ROOT}/rel-cwd"
+mkdir -p "${REL}/tmp"
+cp "${FX}/plex.zip" "${REL}/plex.zip"
+RUN_CWD="${REL}" run_case firmware-relative BUILD_MODE=firmware PLEX_DRIVER=plex.zip \
+	OUTPUT_DIR=out/fw TMPDIR=tmp BUILD_ENV_ROOT="${TMP_ROOT}/no-build-env"
+OUT="${REL}/out/fw"
+if [ "${STATUS}" -eq 0 ] && check_info firmware && [ -s "${OUT}/it930x-firmware.bin" ] \
+	&& ! compgen -G "${OUT}/.stage.*" > /dev/null && ! compgen -G "${REL}/tmp/*" > /dev/null; then
+	ok "firmware-relative: relative PLEX_DRIVER, OUTPUT_DIR and TMPDIR work"
+else
+	ng "firmware-relative: expected success with relative paths (exit ${STATUS})"
+fi
+
+# firmware: CDPATH が設定されていても、相対パスは実行時のディレクトリ基準で解決する
+CDP="${TMP_ROOT}/cdp"
+mkdir -p "${CDP}/out/fw" "${CDP}/tmp" "${TMP_ROOT}/cdp-cwd/tmp"
+cp "${FX}/plex.zip" "${TMP_ROOT}/cdp-cwd/plex.zip"
+RUN_CWD="${TMP_ROOT}/cdp-cwd" run_case firmware-cdpath BUILD_MODE=firmware PLEX_DRIVER=plex.zip \
+	OUTPUT_DIR=out/fw TMPDIR=tmp BUILD_ENV_ROOT="${TMP_ROOT}/no-build-env" CDPATH="${CDP}"
+OUT="${TMP_ROOT}/cdp-cwd/out/fw"
+if [ "${STATUS}" -eq 0 ] && check_info firmware && [ -s "${OUT}/it930x-firmware.bin" ] \
+	&& [ -z "$(find "${CDP}" -type f)" ]; then
+	ok "firmware-cdpath: relative paths ignore CDPATH"
+else
+	ng "firmware-cdpath: expected artifacts under the cwd and nothing under CDPATH (exit ${STATUS})"
+fi
+
+# firmware: メンバー名の [ ] * ? をワイルドカードとして扱わない
+run_case firmware-bracket BUILD_MODE=firmware PLEX_DRIVER="${FX}/plex-bracket.zip" PLEX_ZIP_MEMBER='x64[1]/PXW3U4.sys'
+if [ "${STATUS}" -eq 0 ] && check_info firmware && grep -qF '"member": "x64[1]/PXW3U4.sys"' "${OUT}/firmware-info.json"; then
+	ok "firmware-bracket: zip member names are matched literally"
+else
+	ng "firmware-bracket: expected success with a bracketed member name (exit ${STATUS})"
+fi
+
+# コンテナ外（PX4DRV_BUILD_PATH がない）で OUTPUT_DIR 未指定なら、何も作らずに失敗する
+run_case no-output-dir BUILD_MODE=firmware PX4DRV_BUILD_PATH="${TMP_ROOT}/no-such-toolkit"
+if [ "${STATUS}" -ne 0 ] && grep -q 'OUTPUT_DIR is not set' "${CASE_DIR}/log" \
+	&& [ ! -e "${TMP_ROOT}/no-such-toolkit" ]; then
+	ok "no-output-dir: refuses to create the default output outside the container"
+else
+	ng "no-output-dir: expected failure without OUTPUT_DIR outside the container (exit ${STATUS})"
+fi
+
+# BUILD_MODE 省略時: PLEX_DRIVER があれば all、なければ module
+STALE=1 run_case default-module PLEX_DRIVER= MOCK_FAIL=make-fwtool
+if [ "${STATUS}" -eq 0 ] && check_info module && grep -q 'build mode: module' "${CASE_DIR}/log" \
+	&& [ "$(cat "${OUT}/it930x-firmware.bin")" = stale-fw ]; then
+	ok "default-module: unset BUILD_MODE without PLEX_DRIVER builds only the module"
+else
+	ng "default-module: expected module-only build (exit ${STATUS})"
+fi
+run_case default-all
+if [ "${STATUS}" -eq 0 ] && grep -q 'build mode: all' "${CASE_DIR}/log" && check_info module && check_info firmware; then
+	ok "default-all: unset BUILD_MODE with PLEX_DRIVER builds everything"
+else
+	ng "default-all: expected all (exit ${STATUS})"
+fi
+
+# モジュールだけなら fwtool/ がなくてもよい
+run_case module-no-fwtool-dir BUILD_MODE=module PLEX_DRIVER= PX4DRV_REF="${NO_FWTOOL_SHA}"
+if [ "${STATUS}" -eq 0 ] && [ -s "${OUT}/px4_drv.ko" ] && grep -q "${NO_FWTOOL_SHA}" "${OUT}/build-info.json"; then
+	ok "module-no-fwtool-dir: module mode does not require fwtool/"
+else
+	ng "module-no-fwtool-dir: expected success without fwtool/ (exit ${STATUS})"
+fi
+
 # 既存のファームウェア: 同じ内容なら成功、異なる内容は FIRMWARE_OVERWRITE=1 なしでは上書きしない
 mkdir -p "${TMP_ROOT}/case-firmware-same/root/toolkit/results_file/px4_drv"
 printf 'dummy-firmware' > "${TMP_ROOT}/case-firmware-same/root/toolkit/results_file/px4_drv/it930x-firmware.bin"
@@ -275,12 +345,12 @@ expect_failure bad-mode          BUILD_MODE=everything
 expect_failure ref-not-sha       PX4DRV_REF=develop
 expect_failure fetch-driver      PX4DRV_URL="file://${FX}/does-not-exist.git"
 expect_failure unknown-commit    PX4DRV_REF=0123456789abcdef0123456789abcdef01234567
-expect_failure source-incomplete PX4DRV_REF="${NO_FWTOOL_SHA}"
+expect_failure source-incomplete BUILD_MODE=firmware PX4DRV_REF="${NO_FWTOOL_SHA}"
 expect_failure srcdir-wrong-ref  PX4DRV_SRC_DIR="${TMP_ROOT}/srcdir" PX4DRV_REF="${NO_FWTOOL_SHA}"
 expect_failure srcdir-missing    PX4DRV_SRC_DIR="${TMP_ROOT}/does-not-exist"
 
 # 失敗の伝播（ファームウェア）
-expect_failure no-plex-driver    PLEX_DRIVER=
+expect_failure no-plex-driver    BUILD_MODE=all PLEX_DRIVER=
 expect_failure plex-missing      PLEX_DRIVER="${FX}/does-not-exist.zip"
 expect_failure plex-not-driver   PLEX_DRIVER="${FX}/driver.exe"
 expect_failure plex-sha          PLEX_DRIVER_SHA256=0000000000000000000000000000000000000000000000000000000000000000

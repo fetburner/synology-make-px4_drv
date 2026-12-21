@@ -15,6 +15,7 @@ permissions:
   contents: read
 
 # 外部の action はタグではなくコミット SHA で固定する（コメントは対応するタグ）
+# REPO_SHA には PR の先頭を記録する（pull_request では github.sha が一時的なマージコミットになるため）
 jobs:
   script-tests:
     runs-on: ubuntu-latest
@@ -51,7 +52,7 @@ jobs:
         with:
           context: .
           file: 7.2-geminilake.Dockerfile
-          build-args: REPO_SHA=${{ github.sha }}
+          build-args: REPO_SHA=${{ github.event.pull_request.head.sha || github.sha }}
           tags: syno-make-px4_drv:7.2-geminilake
           load: true
           cache-from: type=gha,scope=legacy-7.2-geminilake
@@ -97,7 +98,7 @@ jobs:
           build-args: |
             DSM_VER=${{ matrix.dsm }}
             PLATFORM=geminilake
-            REPO_SHA=${{ github.sha }}
+            REPO_SHA=${{ github.event.pull_request.head.sha || github.sha }}
           tags: ${{ env.IMAGE }}
           load: true
           cache-from: type=gha,scope=toolkit-${{ matrix.dsm }}-geminilake
