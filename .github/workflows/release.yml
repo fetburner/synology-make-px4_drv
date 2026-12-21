@@ -32,6 +32,21 @@ jobs:
           bash tests/test_check_no_firmware.sh
           python3 -I tests/test_check_module.py
           bash tests/test_release.sh
+          bash tests/test_fetch_toolkit.sh
+      # Toolkit のファイルは toolkit/cache/ に置くと docker build の context からダウンロード用ステージに渡る。
+      # キャッシュから戻したファイルも fetch-toolkit.sh が toolkit/SHA256SUMS で照合する
+      - name: cache toolkit files
+        id: toolkit-cache
+        uses: actions/cache@v4
+        with:
+          path: toolkit/cache
+          key: toolkit-all-geminilake-${{ hashFiles('toolkit/SHA256SUMS') }}
+      - name: download toolkit files
+        if: steps.toolkit-cache.outputs.cache-hit != 'true'
+        run: |
+          for dsm in ${DSM_VERSIONS}; do
+            bash toolkit/fetch-toolkit.sh --download-only "${dsm}" "${PLATFORM}" toolkit/SHA256SUMS toolkit/cache
+          done
       - name: build and check modules
         run: |
           set -euo pipefail
@@ -59,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           ref="$(python3 -c 'import json,glob; print({json.load(open(f))["px4_drv"]["commit"] for f in glob.glob("dist/build-info-*.json")}.pop())')"
-          RELEASE_NAME="${RELEASE_NAME}" tools/make-source-bundle.sh \
+          tools/make-source-bundle.sh \
             "dist/px4_drv-synology-${RELEASE_NAME}-source.tar.gz" "${ref}" dist/build-info-*.json
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - name: check release contents
@@ -71,6 +86,9 @@ jobs:
           rm -rf rebuild && mkdir rebuild
           tar -xzf dist/px4_drv-synology-*-source.tar.gz -C rebuild
           src="$(echo rebuild/px4_drv-synology-*-source)"
+          # ソース一式には Toolkit を含めないので、照合済みのファイルを context に渡してダウンロードを省く
+          # （ダウンロード用ステージが toolkit/SHA256SUMS で照合し直す）
+          cp toolkit/cache/*.txz "${src}/synology-make-px4_drv/toolkit/cache/"
           nocache=""
           [ "${GITHUB_REF_TYPE}" = tag ] && nocache="--no-cache"
           for dsm in ${DSM_VERSIONS}; do
