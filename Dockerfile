@@ -6,6 +6,8 @@
 # ビルド環境は Synology 公式 Toolkit（base_env と ds.<PLATFORM> の env・dev）から作るため、
 # 親イメージとカーネルビルドツリーの DSM バージョンは必ず一致する。
 # 取得したファイルは toolkit/SHA256SUMS と照合し、載っていないファイルではビルドを止める。
+# toolkit/cache/ に照合済みのファイルがあれば、ダウンロードせずに使う（CI のキャッシュ用）。
+# COPY --chmod を使うため BuildKit（Docker 23 以降の既定）が必要。
 
 ARG DSM_VER=7.2
 ARG PLATFORM=geminilake
@@ -18,13 +20,9 @@ ARG PLATFORM
 # 1 にすると SHA256SUMS に無いファイルも受け入れ、ハッシュを表示するだけにする（ハッシュの採取用）
 ARG TOOLKIT_ALLOW_UNPINNED=0
 RUN apk add --no-cache bash curl tar xz
-COPY toolkit/fetch-toolkit.sh toolkit/SHA256SUMS /tmp/toolkit/
-RUN bash /tmp/toolkit/fetch-toolkit.sh "${DSM_VER}" "${PLATFORM}" /tmp/toolkit/SHA256SUMS /tmp/build_env
-
-FROM scratch AS build_env
-COPY --from=toolkit_download /tmp/build_env /
-COPY --from=toolkit_download /tmp/toolkit-files.sha256 /toolkit/toolkit-files.sha256
-COPY syno_make_px4_drv.sh /toolkit/script/syno_make_px4_drv.sh
+# toolkit/cache/ は空でもよい（.gitkeep）。キャッシュのファイルも SHA256SUMS で照合する
+COPY toolkit/ /tmp/toolkit/
+RUN TOOLKIT_CACHE_DIR=/tmp/toolkit/cache bash /tmp/toolkit/fetch-toolkit.sh "${DSM_VER}" "${PLATFORM}" /tmp/toolkit/SHA256SUMS /tmp/build_env
 
 # final image
 FROM ${BASE_IMAGE}
@@ -38,13 +36,15 @@ ARG PX4DRV_REF=
 
 ENV DSM_VER="${DSM_VER}" \
 	DSM_PLATFORM="${PLATFORM}" \
-	TOOLKIT_IMAGE="synology-toolkit:${DSM_VER}-${PLATFORM}" \
+	TOOLKIT_IMAGE="synology-toolkit-txz ${DSM_VER} ${PLATFORM}" \
 	TOOLKIT_FILES="/build_env/toolkit/toolkit-files.sha256" \
 	BASE_IMAGE="${BASE_IMAGE}" \
 	REPO_SHA="${REPO_SHA}" \
 	PX4DRV_REF="${PX4DRV_REF}"
 
-COPY --from=build_env / /build_env
-RUN rm -rf /build_env/dev/null && chmod 755 /build_env/toolkit/script/syno_make_px4_drv.sh
+COPY --from=toolkit_download /tmp/build_env /build_env
+COPY --from=toolkit_download /tmp/toolkit-files.sha256 /build_env/toolkit/toolkit-files.sha256
+COPY --chmod=755 syno_make_px4_drv.sh /build_env/toolkit/script/syno_make_px4_drv.sh
+RUN rm -rf /build_env/dev/null
 
 ENTRYPOINT ["/build_env/toolkit/script/syno_make_px4_drv.sh"]
