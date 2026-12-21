@@ -21,6 +21,8 @@
 #   TOOLKIT_CACHE_DIR        通常モードで使うキャッシュのディレクトリ
 #   TOOLKIT_RETRIES          ダウンロードを失敗したときの再試行回数（既定 5）
 #   TOOLKIT_RETRY_DELAY      再試行までの待ち時間（秒、既定 15）
+#   TOOLKIT_STALL_TIMEOUT    転送が止まった（1 KiB/s 未満が続いた）とみなすまでの秒数（既定 60）。
+#                            止まった接続は curl が終了コード 28 で打ち切り、再試行する。全体の時間制限はない
 
 set -Eeuo pipefail
 
@@ -43,6 +45,7 @@ readonly ALLOW_UNPINNED="${TOOLKIT_ALLOW_UNPINNED:-0}"
 readonly RECORD="${TOOLKIT_RECORD:-/tmp/toolkit-files.sha256}"
 readonly RETRIES="${TOOLKIT_RETRIES:-5}"
 readonly RETRY_DELAY="${TOOLKIT_RETRY_DELAY:-15}"
+readonly STALL_TIMEOUT="${TOOLKIT_STALL_TIMEOUT:-60}"
 if [ "${DOWNLOAD_ONLY}" = 1 ]; then
 	readonly DEST=""
 	readonly CACHE_DIR="$4"
@@ -60,6 +63,7 @@ die() {
 [[ "${PLATFORM}" =~ ^[a-z0-9]+$ ]] || die "invalid PLATFORM: ${PLATFORM}"
 [[ "${RETRIES}" =~ ^[0-9]+$ ]] || die "invalid TOOLKIT_RETRIES: ${RETRIES}"
 [[ "${RETRY_DELAY}" =~ ^[0-9]+$ ]] || die "invalid TOOLKIT_RETRY_DELAY: ${RETRY_DELAY}"
+[[ "${STALL_TIMEOUT}" =~ ^[0-9]+$ ]] && [ "${STALL_TIMEOUT}" -gt 0 ] || die "invalid TOOLKIT_STALL_TIMEOUT: ${STALL_TIMEOUT}"
 [ -r "${SUMS}" ] || die "SHA256SUMS not found: ${SUMS}"
 
 files=(
@@ -82,14 +86,14 @@ done
 
 # curl の失敗を見て再試行する。
 # - 404（file:// では終了コード 37）は存在しない組み合わせなので、すぐに失敗する
-# - 接続断・5xx・タイムアウトなどは、取得済みの部分から再開（-C -）して再試行する。
+# - 接続断・5xx・タイムアウト・転送の停止（--speed-limit/--speed-time、終了コード 28）などは、取得済みの部分から再開（-C -）して再試行する。
 #   サーバーが Range に対応しないなどで再開できないとき（終了コード 33）は、最初からやり直す
 # 取得した内容は呼び出し側が SHA-256 を照合する。
 download() {
 	local url="$1" dest="$2" attempt=0 rc code
 	while :; do
 		rc=0
-		code="$(curl -fsSL --connect-timeout 30 -C - -o "${dest}" -w '%{http_code}' "${url}")" || rc=$?
+		code="$(curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time "${STALL_TIMEOUT}" -C - -o "${dest}" -w '%{http_code}' "${url}")" || rc=$?
 		[ "${rc}" -ne 0 ] || return 0
 		if [ "${rc}" -eq 37 ] || [ "${code}" = 404 ]; then
 			rm -f -- "${dest}"

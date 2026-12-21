@@ -18,6 +18,7 @@ TMP_ROOT="$(mktemp -d)"
 SERVER_PID=""
 cleanup() {
 	[ -z "${SERVER_PID}" ] || kill "${SERVER_PID}" 2> /dev/null
+	[ -z "${STALL_PID:-}" ] || kill "${STALL_PID}" 2> /dev/null
 	rm -rf -- "${TMP_ROOT}"
 }
 trap cleanup EXIT
@@ -255,10 +256,12 @@ FETCH_ARGS=()
 # 接続が途中で切れたら、取得済みの部分から再開（Range）して成功する
 # 1 回目の要求は半分まで送って切断し、2 回目以降は Range に応える
 cat > "${TMP_ROOT}/server.py" <<'PY'
-import http.server, os, re, sys
+import http.server, os, re, sys, time
 
 root, logfile = sys.argv[1], sys.argv[2]
 dropped = set()
+stalled = set()
+stall_mode = os.environ.get("STALL") == "1"
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -282,7 +285,14 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.path not in dropped:
+        if stall_mode and self.path not in stalled:
+            # 一部を送ったあと、接続を閉じずに送るのをやめる
+            stalled.add(self.path)
+            self.wfile.write(body[: len(body) // 2])
+            self.wfile.flush()
+            time.sleep(30)
+            return
+        if not stall_mode and self.path not in dropped:
             dropped.add(self.path)
             self.wfile.write(body[: len(body) // 2])
             self.wfile.flush()
@@ -290,13 +300,17 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         self.wfile.write(body)
 
+http.server.ThreadingHTTPServer.daemon_threads = True
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
 print(s.server_address[1], flush=True)
 s.serve_forever()
 PY
 python3 -I "${TMP_ROOT}/server.py" "${SRV}" "${TMP_ROOT}/server.log" > "${TMP_ROOT}/server.port" 2> /dev/null &
 SERVER_PID=$!
-for _ in $(seq 50); do [ -s "${TMP_ROOT}/server.port" ] && break; sleep 0.1; done
+# 転送が止まるサーバー（接続は開いたまま）
+STALL=1 python3 -I "${TMP_ROOT}/server.py" "${SRV}" "${TMP_ROOT}/stall.log" > "${TMP_ROOT}/stall.port" 2> /dev/null &
+STALL_PID=$!
+for _ in $(seq 50); do [ -s "${TMP_ROOT}/server.port" ] && [ -s "${TMP_ROOT}/stall.port" ] && break; sleep 0.1; done
 PORT="$(cat "${TMP_ROOT}/server.port")"
 if [[ "${PORT}" =~ ^[0-9]+$ ]]; then
 	run_case resume TOOLKIT_BASE_URL="http://127.0.0.1:${PORT}"
@@ -306,6 +320,16 @@ if [[ "${PORT}" =~ ^[0-9]+$ ]]; then
 	else
 		ng "resume: expected a resumed download (exit ${STATUS})"
 		cat "${TMP_ROOT}/server.log" 2> /dev/null
+	fi
+
+	# 転送が止まった（接続は開いたまま）: 打ち切って Range で再開し、数秒で成功する
+	run_case stall TOOLKIT_STALL_TIMEOUT=2 TOOLKIT_RETRY_DELAY=1 TOOLKIT_BASE_URL="http://127.0.0.1:$(cat "${TMP_ROOT}/stall.port")"
+	if [ "${STATUS}" -eq 0 ] && extracted 1 && extracted 2 && extracted 3 && ! grep -qv '  verified$' "${RECORD}" \
+		&& grep -q 'curl exit 28' "${CASE_DIR}/log" && grep -q 'range=bytes=[1-9]' "${TMP_ROOT}/stall.log" \
+		&& [ "${ELAPSED}" -lt 25 ]; then
+		ok "stall: a stalled transfer is aborted, retried with a Range request and verified (${ELAPSED}s)"
+	else
+		ng "stall: expected a retried, resumed download (exit ${STATUS}, ${ELAPSED}s)"
 	fi
 
 	# HTTP の 404 もすぐに失敗する

@@ -28,7 +28,7 @@ docker build -t syno-make-px4_drv:7.2-geminilake --build-arg DSM_VER=7.2 --build
 取得した Toolkit のファイルは [`toolkit/SHA256SUMS`](toolkit/SHA256SUMS) と照合し、載っていないファイルや内容の異なるファイルではビルドを止めます。
 geminilake と geminilakenk は別のプラットフォームです。DS920+ は geminilake です。
 
-ダウンロードは失敗時に再試行し（`TOOLKIT_RETRIES`、`TOOLKIT_RETRY_DELAY`）、途中まで取得したファイルは続きから再開します。
+ダウンロードは失敗時に再試行し（`TOOLKIT_RETRIES`、`TOOLKIT_RETRY_DELAY`）、転送が止まった場合（1 KiB/s 未満が `TOOLKIT_STALL_TIMEOUT` 秒（既定 60）続いたとき）も打ち切って再試行し、途中まで取得したファイルは続きから再開します。
 存在しない DSM バージョンとプラットフォームの組み合わせ（HTTP 404）は再試行せずにすぐ失敗します。
 `toolkit/cache/` に `<ファイル名>.txz` を置いておくと、ダウンロードの代わりに使います。
 キャッシュのファイルも `toolkit/SHA256SUMS` と照合し、一致しなければ再取得せずに失敗します（`toolkit/cache/` の中身は git に入りません）。
