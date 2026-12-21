@@ -20,9 +20,12 @@ jobs:
         run: bash tests/test_syno_make_px4_drv.sh
       - name: distribution check tests
         run: bash tests/test_check_no_firmware.sh
+      - name: toolkit fetch tests
+        run: bash tests/test_fetch_toolkit.sh
 
   # PLEX のドライバを使わずに px4_drv.ko だけをビルドする
-  module-7_2-geminilake:
+  module-7_2-geminilake-dsmpkg-env:
+    name: module 7.2-geminilake (dsmpkg-env)
     needs: script-tests
     runs-on: ubuntu-latest
     steps:
@@ -52,7 +55,7 @@ jobs:
         run: tools/check-no-firmware.sh out
       - uses: actions/upload-artifact@v4
         with:
-          name: module-7.2-geminilake
+          name: module-7.2-geminilake-dsmpkg-env
           # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
           path: out/build-info.json
 
@@ -71,6 +74,18 @@ jobs:
       REPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
+      # Synology の配布サーバーから毎回取得しないよう、照合済みの .txz をキャッシュする。
+      # キャッシュは toolkit/cache/ に置かれ、docker build の context からダウンロード用ステージに渡る
+      # （最終イメージにも artifact にも入らない）。SHA256SUMS が変わるとキャッシュも作り直す
+      - name: cache toolkit files
+        id: toolkit-cache
+        uses: actions/cache@v4
+        with:
+          path: toolkit/cache
+          key: toolkit-${{ matrix.dsm }}-geminilake-${{ hashFiles('toolkit/SHA256SUMS') }}
+      - name: download toolkit files
+        if: steps.toolkit-cache.outputs.cache-hit != 'true'
+        run: bash toolkit/fetch-toolkit.sh --download-only "${DSM}" geminilake toolkit/SHA256SUMS toolkit/cache
       - name: docker build
         run: |
           docker build -f Dockerfile \
@@ -97,6 +112,7 @@ jobs:
           assert info["platform"] == "geminilake", info["platform"]
           assert info["ksrc"].endswith(f"/DSM-{dsm}/build"), info["ksrc"]
           assert len(info["toolkit_files"]) == 3, info["toolkit_files"]
+          assert info["toolkit_verified"] is True, info["toolkit_files"]
           print(info["kernel_release"], "|", info["artifacts"]["px4_drv.ko"]["vermagic"], "|", info["compiler"])
           PY
           file out/px4_drv.ko
