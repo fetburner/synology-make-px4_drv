@@ -188,6 +188,7 @@ if what == "module":
     assert info["repository_sha"] == "feedface"
     assert info["px4_drv"]["commit"] == sha
     assert len(info["px4_drv"]["tree"]) == 40
+    assert info["px4_drv"]["source"] in ("git", "directory")
     assert info["artifacts"]["px4_drv.ko"]["vermagic"].startswith("4.4.302+ SMP")
     assert info["artifacts"]["px4_drv.ko"]["sha256"] == h("px4_drv.ko")
     assert "it930x-firmware.bin" not in info["artifacts"]
@@ -334,6 +335,17 @@ else
 	ng "firmware-same: expected success with an identical existing firmware (exit ${STATUS})"
 fi
 
+# 配布したソース一式（UPSTREAM_COMMIT 付きのディレクトリ）から再ビルドできる
+srcdir="${TMP_ROOT}/srcdir"
+git -C "${FX}/px4_drv.git" archive "${FAKE_SHA}" | (mkdir -p "${srcdir}" && tar -x -C "${srcdir}")
+echo "${FAKE_SHA}" > "${srcdir}/UPSTREAM_COMMIT"
+run_case module-from-dir BUILD_MODE=module PX4DRV_SRC_DIR="${srcdir}" PX4DRV_URL="file://${FX}/does-not-exist.git"
+if [ "${STATUS}" -eq 0 ] && check_info module && grep -q '"source": "directory"' "${OUT}/build-info.json"; then
+	ok "module-from-dir: builds from a source directory without fetching"
+else
+	ng "module-from-dir: expected success from PX4DRV_SRC_DIR (exit ${STATUS})"
+fi
+
 # Toolkit の記録: 未検証のファイルがあれば toolkit_verified は false、各ファイルの verified に反映される
 printf '%s  %s  verified\n%s  %s  unverified\n' "${SUM_A}" base_env-7.2.txz "${SUM_B}" ds.geminilake-7.2.dev.txz > "${TMP_ROOT}/unverified.sha256"
 run_case toolkit-unverified BUILD_MODE=module PLEX_DRIVER= TOOLKIT_FILES="${TMP_ROOT}/unverified.sha256"
@@ -383,6 +395,8 @@ expect_failure ref-not-sha       PX4DRV_REF=develop
 expect_failure fetch-driver      PX4DRV_URL="file://${FX}/does-not-exist.git"
 expect_failure unknown-commit    PX4DRV_REF=0123456789abcdef0123456789abcdef01234567
 expect_failure source-incomplete BUILD_MODE=firmware PX4DRV_REF="${NO_FWTOOL_SHA}"
+expect_failure srcdir-wrong-ref  PX4DRV_SRC_DIR="${TMP_ROOT}/srcdir" PX4DRV_REF="${NO_FWTOOL_SHA}"
+expect_failure srcdir-missing    PX4DRV_SRC_DIR="${TMP_ROOT}/does-not-exist"
 
 # 失敗の伝播（ファームウェア）
 expect_failure no-plex-driver    BUILD_MODE=all PLEX_DRIVER=

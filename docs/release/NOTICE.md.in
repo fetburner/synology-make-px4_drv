@@ -1,0 +1,34 @@
+# px4_drv for Synology DSM — @RELEASE@ のソース一式
+
+この tar.gz は、同じ Release で配布する `px4_drv-dsm*-*.ko` に対応する完全なソース一式です（GNU GPL version 2 第3条）。
+
+## 含まれるもの
+| パス | 内容 | ライセンス |
+| --- | --- | --- |
+| `px4_drv/` | [@PX4DRV_REPO@](https://github.com/@PX4DRV_REPO@) のコミット `@PX4DRV_REF@` のドライバソース（`driver/`）、ヘッダ（`include/`）、ファームウェア抽出ツール（`fwtool/`）、`LICENSE`、`README.md`、udev ルール（`etc/99-px4video.rules`） | GPL-2.0-only（各ファイルの SPDX 表示、表示のないファイルは上流の `LICENSE`） |
+| `synology-make-px4_drv/` | ビルド・インストール用のスクリプトと設定一式（コミット `@REPO_COMMIT@`） | MIT（`LICENSE.MIT`）。`dsmsevenpkg/` などには各ディレクトリのライセンスが付いています |
+| `build-info/` | 各 `.ko` のビルド情報（DSM、カーネル、コンパイラ、Toolkit のファイルと SHA-256、vermagic、SHA-256） | — |
+| `COPYING` | GNU General Public License version 2 の全文 | — |
+
+## 著作権表示
+- px4_drv: 各ソースファイルの著作権表示（nns779 ほか、ファイルごとに記載の著作権者）と、上流リポジトリの履歴に記載の貢献者。著作権表示はすべてそのまま残しています。
+- synology-make-px4_drv: Copyright (c) collelog、および fetburner/synology-make-px4_drv の貢献者。
+
+## 変更内容
+- `px4_drv/` のファイルは上流のコミット `@PX4DRV_REF@` から変更していません。
+  カーネルビルドツリーは `make KDIR=...` で渡しており、`Makefile` も書き換えていません。
+- 上流から取り出していないもの: `winusb/`（Windows 用）、`pcsc/`、`dkms*`、Debian パッケージ用ファイル、`docs/`、抽出済みファームウェア（`etc/it930x-firmware.bin`）。いずれも `.ko` のビルドに使っていません。
+- `synology-make-px4_drv/` は collelog/synology-make-px4_drv を元に、2026-12-20 以降に fetburner/synology-make-px4_drv で変更しています。変更の内容と日付はリポジトリの履歴（`REPOSITORY_COMMIT` のコミットまで）にあります。
+
+## 外部の依存物
+ビルドには Synology 公式の DSM Toolkit（`base_env-<DSM>.txz`、`ds.<プラットフォーム>-<DSM>.env.txz`、`.dev.txz`）を使います。
+これは Synology が配布しているもので、このソース一式には含めていません。
+取得元と SHA-256 は `synology-make-px4_drv/toolkit/` と `build-info/` に記録しています。
+Synology の GPL ソースは Synology が公開しています（https://sourceforge.net/projects/dsgpl/）。
+
+ファームウェア（`it930x-firmware.bin`）と PLEX のドライバは、再配布の許諾を確認できていないため含めていません。
+利用者が PLEX 公式サイトから入手し、`synology-make-px4_drv/README.md` の「ファームウェアの用意」に従って抽出してください。
+
+## 無保証
+GPL version 2 第11条・第12条のとおり、このプログラムは無保証です。
+MIT ライセンスの部分も、`LICENSE.MIT` の表示のとおり無保証です。
