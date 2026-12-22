@@ -2,7 +2,9 @@ name: Release
 
 # v で始まるタグを push すると、全対象をビルド・検査し、ソース一式からの再ビルドで照合したうえで
 # GitHub Release を公開する。PR と手動実行では同じ検査だけを行い、Release は作らない。
-# ジョブ間の受け渡しに使う artifact は 1 日で消える（ファームウェアや PLEX のドライバは含まない）。
+# .ko は対応するソースと合わせて Release でだけ公開するので、ジョブ間で受け渡す artifact に .ko を入れるのは
+# タグのときだけにする。PR と手動実行の artifact は build-info などの JSON とソース一式だけで、1 日で消える。
+# タグの artifact は publish だけを再実行できるよう 3 日残す（ファームウェアや PLEX のドライバは含まない）。
 on:
   push:
     tags: ["v*"]
@@ -68,14 +70,21 @@ jobs:
             DSM_VER=${{ matrix.dsm }}
             PLATFORM=geminilake
           outputs: type=local,dest=target
-      - name: build and check px4_drv.ko
+      - name: build px4_drv.ko
         run: |
-          mkdir -p out dist
+          mkdir -p out
           docker run --rm -e BUILD_MODE=module \
             -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${TARGET}"
+      # ビルドが失敗しても FAIL の結果を Summary に出すため、取り消されない限り実行する
+      - name: check px4_drv.ko
+        if: ${{ !cancelled() }}
+        run: |
           python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --require-symvers --dsm "${{ matrix.dsm }}" \
             --build-info out/build-info.json --json out/module-check.json \
             --markdown "${GITHUB_STEP_SUMMARY}" --title "DSM ${{ matrix.dsm }} / geminilake"
+      - name: collect release files
+        run: |
+          mkdir -p dist
           cp out/px4_drv.ko "dist/px4_drv-${TARGET}.ko"
           cp out/build-info.json "dist/build-info-${TARGET}.json"
           cp out/module-check.json "dist/module-check-${TARGET}.json"
@@ -83,8 +92,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: module-${{ env.TARGET }}
-          path: dist/
-          retention-days: 1
+          # .ko はタグのときだけ渡す（PR では check-module.py が .ko と build-info の一致をここで確かめている）
+          path: ${{ github.ref_type == 'tag' && 'dist/' || 'dist/*.json' }}
+          retention-days: ${{ github.ref_type == 'tag' && 3 || 1 }}
           if-no-files-found: error
 
   package:
@@ -108,7 +118,11 @@ jobs:
           [ "$(wc -l <<< "${ref}")" -eq 1 ] || { echo "targets were built from different px4_drv commits"; exit 1; }
           tools/make-source-bundle.sh "dist/px4_drv-synology-${RELEASE_NAME}-source.tar.gz" "${ref}" dist/build-info-*.json
           (cd dist && sha256sum -- * > SHA256SUMS)
-          tools/check-release.sh dist
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tools/check-release.sh dist
+          else
+            tools/check-release.sh --without-modules dist
+          fi
       - name: release notes
         run: |
           python3 -I tools/make-release-notes.py dist "${RELEASE_NAME}" "${GITHUB_REPOSITORY}" > release-notes.md
@@ -119,7 +133,7 @@ jobs:
           path: |
             dist/
             release-notes.md
-          retention-days: 1
+          retention-days: ${{ github.ref_type == 'tag' && 3 || 1 }}
           if-no-files-found: error
 
   # 公開前に、配布するソース一式だけからクリーンにビルドし直して照合する（タグではキャッシュを使わない）
@@ -200,8 +214,22 @@ jobs:
           name: release-dist
       - name: check release contents again
         run: tools/check-release.sh dist
-      # 下書きに全ファイルを載せ、そろったことを確かめてから公開する（action の既定の動作）。
-      # 途中で失敗した場合は下書きのまま残り、公開されない
+      # 同じタグの Release（公開済みでも下書きでも）があれば止める。action は既存の Release を再利用し、
+      # 公開済みのアセットを 1 つずつ上書きする（失敗しても元に戻らない）うえ、下書きに残った古いファイルと
+      # 混ざるおそれがあるため。作り直すときは、既存の Release を手で消してからタグの実行をやり直す
+      - name: refuse to reuse an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            | jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.tag_name == $tag) | if .draft then "draft" else "published" end')"
+          if [ -n "${existing}" ]; then
+            echo "::error::a release for ${GITHUB_REF_NAME} already exists (${existing//$'\n'/, }); delete it before publishing again"
+            exit 1
+          fi
+      # 新しい下書きに全ファイルを載せ、そろったことを確かめてから公開する（action の既定の動作）。
+      # 途中で失敗した場合は下書きのまま残り、公開されない（次の実行は上の確認で止まる）
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           name: ${{ github.ref_name }}
