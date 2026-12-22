@@ -24,6 +24,8 @@
 
 vermagic を組み立てられるのは x86_64 だけ。32 ビット x86・arm・arm64 はアーキテクチャ固有の
 要素（MODULE_ARCH_VERMAGIC）を再現していないので、正しいモジュールでも一致しないことがある。
+x86_64 でも CONFIG_GCC_PLUGIN_RANDSTRUCT が有効なカーネルでは一致しない（vermagic に付く
+RANDSTRUCT_PLUGIN_<ハッシュ> のハッシュは生成ヘッダーにあり、.config からは分からない）。
 
 どれか 1 つでも失敗すれば終了コード 1。結果は --json に機械可読な形で書き出す。
 外部ライブラリは使わない。
@@ -264,9 +266,10 @@ def main(argv):
             check("vermagic", False, "%r (target information missing)" % vm)
         if cfg.get("CONFIG_MODVERSIONS") == "y":
             check("__versions section", "__versions" in elf["sections"], "CONFIG_MODVERSIONS=y")
-        check("symbol table", elf["has_symtab"] and elf["undefined"],
-              "%d undefined global symbols" % len(elf["undefined"]) if elf["has_symtab"] else "no .symtab")
-        if os.path.isfile(symvers_path):
+        symbols_ok = check("symbol table", elf["has_symtab"] and elf["undefined"],
+                           "%d undefined global symbols" % len(elf["undefined"]) if elf["has_symtab"] else "no .symtab")
+        # 照合する対象が無いときは、照合の項目も JSON のキーも出さない（合格と読めてしまうため）
+        if symbols_ok and os.path.isfile(symvers_path):
             exported = read_symvers(symvers_path)
             missing = sorted(elf["undefined"] - exported)
             missing_weak = sorted(elf["weak_undefined"] - exported)

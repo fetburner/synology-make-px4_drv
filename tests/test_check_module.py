@@ -78,8 +78,12 @@ def make_elf(machine=62, vermagic=VERMAGIC, undefined=("printk", "usb_register_d
 
 def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMVERS,
              dsm="7.4", info_overrides=None, info_vermagic=VERMAGIC, info_text=None,
-             ko_missing=False, require_symvers=False, expect_fail=()):
-    """expect_fail は FAIL になるべき検査項目。空なら全項目が通ることを期待する。"""
+             ko_missing=False, require_symvers=False, expect_fail=(), present=(), absent=()):
+    """expect_fail は FAIL になるべき検査項目。空なら全項目が通ることを期待する。
+
+    present と absent は、結果の checks に含まれるべき項目と含まれてはいけない項目。
+    absent にシンボル照合の項目を指定した場合は、照合結果の JSON のキーが無いことも確かめる。
+    """
     d = os.path.join(tmp, name)
     target = os.path.join(d, "target")
     os.makedirs(target)
@@ -107,12 +111,18 @@ def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMV
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     result = json.load(open(out_json)) if os.path.exists(out_json) else None
     failed = {c["check"] for c in result["checks"] if not c["ok"]} if result else None
+    listed = {c["check"] for c in result["checks"]} if result else set()
+    keys = {"undefined_symbols", "missing_symbols", "missing_weak_symbols"}
     passed = (p.returncode == (1 if expect_fail else 0) and failed == set(expect_fail)
-              and result["ok"] == (not expect_fail))
+              and result["ok"] == (not expect_fail)
+              and set(present) <= listed and not set(absent) & listed
+              and not (SYMBOLS in absent and keys & set(result))
+              and not (SYMBOLS in present and keys - set(result)))
     print("%s - %s (exit %d, expected %s)" % ("ok  " if passed else "FAIL", name, p.returncode,
                                               "fail" if expect_fail else "pass"))
     if not passed:
         print("expected failed checks: %s, got: %s" % (sorted(expect_fail), failed and sorted(failed)))
+        print("expected present: %s, absent: %s, listed: %s" % (sorted(present), sorted(absent), sorted(listed)))
         print(p.stdout)
     return passed
 
@@ -131,12 +141,12 @@ def main():
         def case(name, **kwargs):
             results.append(run_case(tmp, name, **kwargs))
 
-        case("matching-target")
+        case("matching-target", present={"symbol table", SYMBOLS})
         case("matching-target-require-symvers", require_symvers=True)
         # x86_64 では CPU の種類を選んでも vermagic に要素は増えない
         for cpu in ("MATOM", "MCORE2", "MK8"):
             case("x86_64-%s" % cpu.lower(), config=CONFIG + "CONFIG_%s=y\n" % cpu)
-        case("no-symvers", symvers=None)
+        case("no-symvers", symvers=None, absent={SYMBOLS})
         case("no-symvers-required", symvers=None, require_symvers=True, expect_fail={"Module.symvers"})
         case("wrong-arch", ko=make_elf(machine=183), expect_fail={"ELF architecture"})
         case("not-relocatable", ko=make_elf(e_type=2), expect_fail={"ELF type"})
@@ -153,12 +163,12 @@ def main():
         case("missing-symbol", ko=make_elf(undefined=("printk", "usb_register_driver", "new_api")),
              expect_fail={SYMBOLS})
         case("missing-weak-symbol", ko=make_elf(weak_undefined=("optional_api",)))
-        case("no-symtab", ko=make_elf(symtab_present=False), expect_fail={"symbol table"})
+        case("no-symtab", ko=make_elf(symtab_present=False), expect_fail={"symbol table"}, absent={SYMBOLS})
         case("no-symtab-without-symvers", ko=make_elf(symtab_present=False), symvers=None,
              expect_fail={"symbol table"})
-        case("no-undefined-symbols", ko=make_elf(undefined=()), expect_fail={"symbol table"})
+        case("no-undefined-symbols", ko=make_elf(undefined=()), expect_fail={"symbol table"}, absent={SYMBOLS})
         case("only-weak-undefined-symbols", ko=make_elf(undefined=(), weak_undefined=("printk",)),
-             expect_fail={"symbol table"})
+             expect_fail={"symbol table"}, absent={SYMBOLS})
         case("wrong-dsm", dsm="7.3", expect_fail={"build-info dsm_version", "build-info ksrc"})
         case("build-info-dsm-version", info_overrides={"dsm_version": "7.3"},
              expect_fail={"build-info dsm_version"})
