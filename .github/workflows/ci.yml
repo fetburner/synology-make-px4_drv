@@ -5,6 +5,11 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      px4drv_ref:
+        description: "比較用の tsukumijima/px4_drv コミット SHA（空なら既定値）"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -20,6 +25,8 @@ jobs:
         run: bash tests/test_syno_make_px4_drv.sh
       - name: distribution check tests
         run: bash tests/test_check_no_firmware.sh
+      - name: module check tests
+        run: python3 -I tests/test_check_module.py
       - name: toolkit fetch tests
         run: bash tests/test_fetch_toolkit.sh
 
@@ -59,7 +66,8 @@ jobs:
           # .ko の公開は対応ソースと合わせて Release で行う（#6）。ここではビルド情報だけを残す
           path: out/build-info.json
 
-  # 共通 Dockerfile で Synology 公式 Toolkit からビルド環境を作り、DSM ごとにモジュールをビルドする
+  # 共通 Dockerfile で Synology 公式 Toolkit からビルド環境を作り、DSM ごとにモジュールをビルドして
+  # ビルドに使ったカーネルの情報（kernel.release・.config・Module.symvers）と照合する
   module-geminilake:
     needs: script-tests
     runs-on: ubuntu-latest
@@ -70,6 +78,9 @@ jobs:
     name: module ${{ matrix.dsm }}-geminilake
     env:
       DSM: ${{ matrix.dsm }}
+      PLATFORM: geminilake
+      IMAGE: syno-make-px4_drv:${{ matrix.dsm }}-geminilake
+      PX4DRV_REF_INPUT: ${{ github.event.inputs.px4drv_ref }}
       # pull_request では GITHUB_SHA が一時的なマージコミットになるため、PR の先頭を記録する
       REPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -89,14 +100,14 @@ jobs:
       - name: docker build
         run: |
           docker build -f Dockerfile \
-            --build-arg DSM_VER="${DSM}" --build-arg PLATFORM=geminilake \
+            --build-arg DSM_VER="${DSM}" --build-arg PLATFORM="${PLATFORM}" \
             --build-arg REPO_SHA="${REPO_SHA}" \
-            -t "syno-make-px4_drv:${DSM}-geminilake" .
+            -t "${IMAGE}" .
       - name: build px4_drv.ko
         run: |
           mkdir -p out
-          docker run --rm -e BUILD_MODE=module \
-            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${DSM}-geminilake"
+          docker run --rm -e BUILD_MODE=module -e PX4DRV_REF="${PX4DRV_REF_INPUT}" \
+            -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "${IMAGE}"
       - name: check outputs
         run: |
           set -euo pipefail
@@ -116,9 +127,91 @@ jobs:
           print(info["kernel_release"], "|", info["artifacts"]["px4_drv.ko"]["vermagic"], "|", info["compiler"])
           PY
           file out/px4_drv.ko
+      - name: collect target kernel information
+        run: |
+          set -euo pipefail
+          ksrc="$(python3 -c 'import json; print(json.load(open("out/build-info.json"))["ksrc"])')"
+          mkdir -p target
+          cid="$(docker create "${IMAGE}")"
+          trap 'docker rm -f "${cid}" > /dev/null' EXIT
+          docker cp "${cid}:/build_env${ksrc}/include/config/kernel.release" target/kernel.release
+          docker cp "${cid}:/build_env${ksrc}/.config" target/.config
+          docker cp "${cid}:/build_env${ksrc}/Module.symvers" target/Module.symvers
+          ls -la target
+      - name: check module against target
+        run: |
+          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --require-symvers \
+            --dsm "${DSM}" --build-info out/build-info.json --json out/module-check.json
+      # 検査が取り違えを検出できることを、意図的に別の DSM やカーネルリリースを期待させて確かめる。
+      # 例外で落ちた場合も終了コードは 1 になるので、意図した項目が FAIL になったことを JSON で確かめる
+      - name: check that a wrong target is rejected
+        run: |
+          set -euo pipefail
+          # $1: FAIL になるべき項目（カンマ区切り）, 残り: check-module.py の引数
+          expect_rejected() {
+            local want="$1" status=0
+            shift
+            rm -f rejected.json
+            python3 -I tools/check-module.py --ko out/px4_drv.ko --json rejected.json "$@" || status=$?
+            python3 -I - "${status}" "${want}" <<'PY'
+          import json, sys
+          status, want = int(sys.argv[1]), set(sys.argv[2].split(","))
+          failed = {c["check"] for c in json.load(open("rejected.json"))["checks"] if not c["ok"]}
+          if status != 1 or failed != want:
+              sys.exit(f"::error::wrong target not rejected as expected: exit {status}, "
+                       f"failed checks {sorted(failed)}, expected {sorted(want)}")
+          PY
+          }
+          expect_rejected "build-info dsm_version,build-info ksrc" \
+            --target target --dsm "0.0" --build-info out/build-info.json
+          mkdir -p wrong-target
+          cp target/.config wrong-target/.config
+          echo "0.0.0+" > wrong-target/kernel.release
+          expect_rejected "vermagic" --target wrong-target
+      # 公開するファイルは out/ と target/kernel.release なので、両方のディレクトリを検査する。
+      # 前のステップの失敗で target/ が作られなかった場合は out/ だけを検査する
       - name: check artifact contents
-        run: tools/check-no-firmware.sh out
+        id: fwcheck
+        if: always()
+        run: |
+          dirs=(out)
+          if [ -e target ]; then dirs+=(target); fi
+          tools/check-no-firmware.sh "${dirs[@]}"
+      - name: summary
+        if: always()
+        run: |
+          python3 -I - <<'PY' >> "${GITHUB_STEP_SUMMARY}"
+          import json, os
+          dsm = os.environ["DSM"]
+          try:
+              r = json.load(open("out/module-check.json"))
+          except (OSError, ValueError):
+              r = None
+          try:
+              info = json.load(open("out/build-info.json"))
+          except (OSError, ValueError):
+              info = {}
+          print(f"### DSM {dsm} / {os.environ['PLATFORM']}")
+          print()
+          print("| 項目 | 結果 |")
+          print("| --- | --- |")
+          print(f"| CI での検査 | {'PASS' if r and r['ok'] else 'FAIL'} |")
+          print("| 実機での確認 | 未確認（CI の検査ではロード可否や受信品質は確認できません） |")
+          print(f"| カーネル | {info.get('kernel_release', '?')} |")
+          print(f"| vermagic | `{(r or {}).get('vermagic', '?')}` |")
+          print(f"| px4_drv | `{info.get('px4_drv', {}).get('commit', '?')}` |")
+          print()
+          if r:
+              for c in r["checks"]:
+                  print(f"- {'✅' if c['ok'] else '❌'} {c['check']}: {c['detail']}")
+          PY
+      # モジュール検査が失敗しても結果は残すが、配布物の検査に通っていなければ公開しない
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.fwcheck.outcome == 'success' }}
         with:
           name: module-${{ matrix.dsm }}-geminilake
-          path: out/build-info.json
+          path: |
+            out/build-info.json
+            out/module-check.json
+            target/kernel.release
+          if-no-files-found: warn

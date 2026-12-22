@@ -88,7 +88,7 @@ echo $?
 | 7.3 | `px4_drv.ko` を生成 | 未確認 |
 | 7.4 | `px4_drv.ko` を生成 | 未確認 |
 
-CI は GitHub Actions で各 DSM 向けにビルドし、`build-info.json` の DSM バージョン・カーネルビルドツリー・vermagic を確かめます。
+CI は GitHub Actions で各 DSM 向けにビルドし、ビルドに使ったカーネルの情報と照合します（下記「CI でのモジュール検査」）。
 CI の結果は、実機でモジュールを読み込めることや受信品質を保証しません。
 実機での確認は [#4](https://github.com/fetburner/synology-make-px4_drv/issues/4) で行います。
 
@@ -173,9 +173,38 @@ bash tests/test_fetch_toolkit.sh
 `test_fetch_toolkit.sh` は Toolkit の取得・照合・キャッシュ・再試行を、`file://` とローカルの HTTP サーバーで確かめます。
 PLEX の実データや抽出済みファームウェアはテストに含めていません。
 
+### CI でのモジュール検査
+GitHub Actions は PR と手動実行（Actions の「Run workflow」。比較用の px4_drv コミット SHA も指定できます）で、geminilake の DSM 7.2・7.3・7.4 を個別にビルドします。
+ビルドに使ったカーネルビルドツリーから `kernel.release`・`.config`・`Module.symvers` を取り出し、`tools/check-module.py` で次を照合します。
+
+- `px4_drv.ko` があり、最小サイズ以上であること
+- ELF の種類・クラス・エンディアン・アーキテクチャが `.config` のアーキテクチャと一致すること
+- モジュール名が `px4_drv` で、`.modinfo` に `license` があること
+- `.modinfo` の vermagic が、`kernel.release` と `.config` から組み立てた値と一致すること
+- `build-info.json` の DSM バージョン・カーネルビルドツリー・vermagic・SHA-256 が一致すること
+- シンボルテーブルがあり、未解決の GLOBAL シンボルが 1 つ以上あること
+- `Module.symvers` がある場合、未解決の GLOBAL シンボルがすべてカーネルの公開シンボルに含まれること（weak シンボルは含まれなくても失敗にしません）。CI では `--require-symvers` を指定し、`Module.symvers` が無ければ失敗にします
+- `CONFIG_MODVERSIONS=y` の場合、`__versions` セクションがあること（有無だけを確認し、シンボルの CRC は照合しません）
+
+vermagic を組み立てられるのは x86_64 だけです。32 ビット x86・arm・arm64 はアーキテクチャ固有の要素を再現していないため、正しいモジュールでも失敗することがあります。
+x86_64 でも `CONFIG_GCC_PLUGIN_RANDSTRUCT` が有効なカーネルでは、vermagic に付くハッシュが `.config` から分からないため、正しいモジュールでも失敗します。
+
+照合に使うカーネルの情報は、ビルドに使ったカーネルビルドツリーから取り出したものです。
+そのため、DSM のバージョン間でカーネルリリースと設定が同じ場合、DSM の取り違えを検出できるのは `build-info.json` の DSM バージョンとカーネルビルドツリーのパスの文字列だけです。
+
+ビルドの失敗、成果物の欠落、対象の取り違えはいずれも CI の失敗になります。
+DSM ごとに `build-info.json` と検査結果 `module-check.json` を artifact に保存します（ファームウェアや PLEX のドライバは含めません）。
+各ジョブの Summary には CI の検査結果を表示し、実機での確認とは区別して「未確認」と表示します。
+
+```
+python3 -I tools/check-module.py --ko px4_drv.ko --target [kernel.release と .config（あれば Module.symvers も）を置いたディレクトリ] --dsm 7.4 --build-info build-info.json
+python3 -I tests/test_check_module.py
+```
+
 ### 配布物の検査
 `tools/check-no-firmware.sh [ディレクトリ...]` は、PLEX のドライバ（`.zip`・`.sys`、Windows 実行形式）や抽出済みファームウェア（`.bin`、上流 `etc/it930x-firmware.bin` と同じ内容のファイル）が含まれていれば失敗します。
-CI は公開 artifact を作る前にこの検査を行います。
+指定したディレクトリが存在しないなど、検査できなかった場合も失敗します。
+CI は公開 artifact を作る前にこの検査を行い、通らなければ公開しません。
 
 
 ## ライセンス

@@ -10,6 +10,7 @@
 #   - 内容が既知のファームウェアと同じ（上流 etc/it930x-firmware.bin を含む）
 #   - Windows の実行形式（先頭が "MZ"）
 #   - シンボリックリンク（リンク先の内容を検査できないため）
+# 指定したディレクトリが存在しない場合や走査に失敗した場合は、検査できていないので終了コード 2。
 
 set -Eeuo pipefail
 
@@ -23,6 +24,15 @@ KNOWN_FIRMWARE_SHA256+=("${extra[@]}")
 readonly KNOWN_FIRMWARE_SHA256
 
 [ $# -gt 0 ] || { echo "usage: $0 DIR..." >&2; exit 2; }
+
+for d in "$@"; do
+	[ -d "${d}" ] || { echo "error: not a directory: ${d}" >&2; exit 2; }
+done
+
+# プロセス置換では find の終了コードが伝わらないので、一覧をいったんファイルに書き出す
+list="$(mktemp)"
+trap 'rm -f -- "${list}"' EXIT
+find "$@" \( -type f -o -type l \) -print0 > "${list}" || { echo "error: find failed: $*" >&2; exit 2; }
 
 found=0
 while IFS= read -r -d '' f; do
@@ -46,7 +56,7 @@ while IFS= read -r -d '' f; do
 		echo "NOT ALLOWED (${reason}): ${f}" >&2
 		found=1
 	fi
-done < <(find "$@" \( -type f -o -type l \) -print0)
+done < "${list}"
 
 if [ "${found}" -ne 0 ]; then
 	exit 1
