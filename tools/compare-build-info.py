@@ -4,7 +4,7 @@
     python3 -I tools/compare-build-info.py RELEASED.json REBUILT.json [--markdown FILE]
 
 DSM バージョン・プラットフォーム・カーネルリリース・コンパイラ・px4_drv のコミット・vermagic が
-一致しなければ終了コード 1。SHA-256 の一致（ビット単位で再現できたか）は結果として表示する。
+一致しなければ（どちらかに無い場合も）終了コード 1。SHA-256 の一致（ビット単位で再現できたか）は結果として表示する。
 """
 
 import argparse
@@ -14,19 +14,25 @@ import sys
 KEYS = ("dsm_version", "platform", "kernel_release", "compiler")
 
 
+def _get(d, *path):
+    for k in path:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
 def compare(a, b):
+    """照合する項目は、両方にあって空でなく、一致していなければならない（無い項目は不一致とする）。"""
     problems = []
-    for key in KEYS:
-        if a.get(key) != b.get(key):
-            problems.append("%s: %r != %r" % (key, a.get(key), b.get(key)))
-    if a.get("px4_drv", {}).get("commit") != b.get("px4_drv", {}).get("commit"):
-        problems.append("px4_drv commit differs")
-    ka = a.get("artifacts", {}).get("px4_drv.ko", {})
-    kb = b.get("artifacts", {}).get("px4_drv.ko", {})
-    if not ka.get("vermagic") or ka.get("vermagic") != kb.get("vermagic"):
-        problems.append("vermagic: %r != %r" % (ka.get("vermagic"), kb.get("vermagic")))
-    identical = bool(ka.get("sha256")) and ka.get("sha256") == kb.get("sha256")
-    return problems, identical, ka.get("vermagic")
+    for path in [(k,) for k in KEYS] + [("px4_drv", "commit"), ("artifacts", "px4_drv.ko", "vermagic")]:
+        va, vb = _get(a, *path), _get(b, *path)
+        name = ".".join(path)
+        if va in (None, "") or vb in (None, ""):
+            problems.append("%s: missing (%r, %r)" % (name, va, vb))
+        elif va != vb:
+            problems.append("%s: %r != %r" % (name, va, vb))
+    sa, sb = _get(a, "artifacts", "px4_drv.ko", "sha256"), _get(b, "artifacts", "px4_drv.ko", "sha256")
+    identical = bool(sa) and sa == sb
+    return problems, identical, _get(a, "artifacts", "px4_drv.ko", "vermagic")
 
 
 def main(argv):

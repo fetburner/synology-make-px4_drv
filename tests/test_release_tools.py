@@ -41,11 +41,20 @@ def main():
              1, "MISMATCH"),
             ("other kernel", {**INFO, "kernel_release": "4.4.180+"}, 1, "MISMATCH"),
             ("other px4_drv commit", {**INFO, "px4_drv": {"commit": "0" * 40}}, 1, "MISMATCH"),
+            ("missing compiler", {k: v for k, v in INFO.items() if k != "compiler"}, 1, "compiler: missing"),
+            ("empty kernel", {**INFO, "kernel_release": ""}, 1, "kernel_release: missing"),
         ]
         for name, other, code, text in cases:
             json.dump(other, open(b, "w"))
             p = run([os.path.join(ROOT, "tools", "compare-build-info.py"), a, b])
             check("compare: " + name, p.returncode == code and text in p.stdout)
+        # 両方に同じ項目が無くても一致とはしない（vermagic だけの JSON 同士）
+        only_vermagic = {"artifacts": {"px4_drv.ko": {"vermagic": INFO["artifacts"]["px4_drv.ko"]["vermagic"]}}}
+        json.dump(only_vermagic, open(a, "w"))
+        json.dump(only_vermagic, open(b, "w"))
+        p = run([os.path.join(ROOT, "tools", "compare-build-info.py"), a, b])
+        check("compare: both missing the same keys", p.returncode == 1 and "dsm_version: missing" in p.stdout)
+        json.dump(INFO, open(a, "w"))
 
         dist = os.path.join(tmp, "dist")
         os.makedirs(dist)
