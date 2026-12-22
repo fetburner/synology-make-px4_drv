@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+# docker/build-push-action がビルドの記録を 90 日残る artifact として上げないようにする
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
 # 外部の action はタグではなくコミット SHA で固定する（コメントは対応するタグ）
 # REPO_SHA には PR の先頭を記録する（pull_request では github.sha が一時的なマージコミットになるため）
 jobs:
