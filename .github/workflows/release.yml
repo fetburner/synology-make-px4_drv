@@ -73,7 +73,7 @@ jobs:
           mkdir -p out dist
           docker run --rm -e BUILD_MODE=module \
             -v "${PWD}/out:/build_env/toolkit/results_file/px4_drv" "syno-make-px4_drv:${TARGET}"
-          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --dsm "${{ matrix.dsm }}" \
+          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --require-symvers --dsm "${{ matrix.dsm }}" \
             --build-info out/build-info.json --json out/module-check.json \
             --markdown "${GITHUB_STEP_SUMMARY}" --title "DSM ${{ matrix.dsm }} / geminilake"
           cp out/px4_drv.ko "dist/px4_drv-${TARGET}.ko"

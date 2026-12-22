@@ -149,27 +149,47 @@ jobs:
           PY
       - name: check module against target
         run: |
-          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target \
+          python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --require-symvers \
             --dsm "${DSM}" --build-info out/build-info.json --json out/module-check.json \
             --markdown "${GITHUB_STEP_SUMMARY}" --title "DSM ${DSM} / geminilake"
-      # 検査が取り違えを検出できることを、意図的に別の DSM・別のカーネルを期待させて確かめる
+      # 検査が取り違えを検出できることを、意図的に別の DSM やカーネルリリースを期待させて確かめる。
+      # 例外で落ちた場合も終了コードは 1 になるので、意図した項目が FAIL になったことを JSON で確かめる
       - name: check that a wrong target is rejected
         run: |
+          set -euo pipefail
+          # $1: FAIL になるべき項目（カンマ区切り）, 残り: check-module.py の引数
+          expect_rejected() {
+            local want="$1" status=0
+            shift
+            rm -f rejected.json
+            python3 -I tools/check-module.py --ko out/px4_drv.ko --json rejected.json "$@" || status=$?
+            python3 -I - "${status}" "${want}" <<'PY'
+          import json, sys
+          status, want = int(sys.argv[1]), set(sys.argv[2].split(","))
+          failed = {c["check"] for c in json.load(open("rejected.json"))["checks"] if not c["ok"]}
+          if status != 1 or failed != want:
+              sys.exit(f"::error::wrong target not rejected as expected: exit {status}, "
+                       f"failed checks {sorted(failed)}, expected {sorted(want)}")
+          PY
+          }
+          expect_rejected "build-info dsm_version,build-info ksrc" \
+            --target target --dsm "0.0" --build-info out/build-info.json
           mkdir -p wrong-target
           cp target/.config wrong-target/.config
           echo "0.0.0+" > wrong-target/kernel.release
-          if python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --dsm 0.0 \
-              --build-info out/build-info.json > /dev/null; then
-            echo "::error::check-module.py accepted a wrong DSM version"; exit 1
-          fi
-          if python3 -I tools/check-module.py --ko out/px4_drv.ko --target wrong-target > /dev/null; then
-            echo "::error::check-module.py accepted a wrong kernel release"; exit 1
-          fi
+          expect_rejected "vermagic" --target wrong-target
+      # 公開するファイルは out/ と target/kernel.release なので、両方のディレクトリを検査する。
+      # 前のステップの失敗で target/ が作られなかった場合は out/ だけを検査する
       - name: check artifact contents
+        id: fwcheck
         if: always()
-        run: tools/check-no-firmware.sh out
+        run: |
+          dirs=(out)
+          if [ -e target ]; then dirs+=(target); fi
+          tools/check-no-firmware.sh "${dirs[@]}"
+      # モジュール検査が失敗しても結果は残すが、配布物の検査に通っていなければ公開しない
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() && steps.fwcheck.outcome == 'success' }}
         with:
           name: module-${{ matrix.dsm }}-geminilake
           path: |

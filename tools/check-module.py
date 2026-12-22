@@ -7,15 +7,25 @@
 --target には、ビルドに使ったカーネルビルドツリーから取り出した次のファイルを置く。
     kernel.release   必須。include/config/kernel.release
     .config          必須。カーネル設定（アーキテクチャと vermagic の要素を決める）
-    Module.symvers   任意。あれば未解決シンボルがすべてカーネルの公開シンボルにあるか確かめる
+    Module.symvers   任意（--require-symvers を指定すると必須）。あれば未解決シンボルが
+                     すべてカーネルの公開シンボルにあるか確かめる
 
 検査項目
     - .ko があり、最小サイズ以上である
     - ELF の種類（再配置可能）、クラス、エンディアン、マシンが .config のアーキテクチャと一致する
     - モジュール名（.modinfo の name、無ければ struct module）が px4_drv で、.modinfo に license と vermagic があり、vermagic が .config と kernel.release から
       組み立てた値と一致する
+    - シンボルテーブルがあり、未解決の GLOBAL シンボルが 1 つ以上ある（カーネルモジュールは必ず
+      カーネルのシンボルを参照するため、無ければ壊れているか strip されていて照合もできない）
     - build-info.json の DSM バージョン・カーネルリリース・vermagic・SHA-256 が一致する
-    - Module.symvers があれば、未解決シンボルがすべて含まれる（CONFIG_MODVERSIONS なら __versions も確認）
+    - Module.symvers があれば、未解決の GLOBAL シンボルがすべて含まれる（weak はカーネルが
+      未解決を許すので、含まれなくても失敗にせず記録だけする）
+    - CONFIG_MODVERSIONS=y なら __versions セクションがある（有無だけを見る。CRC は照合しない）
+
+vermagic を組み立てられるのは x86_64 だけ。32 ビット x86・arm・arm64 はアーキテクチャ固有の
+要素（MODULE_ARCH_VERMAGIC）を再現していないので、正しいモジュールでも一致しないことがある。
+x86_64 でも CONFIG_GCC_PLUGIN_RANDSTRUCT が有効なカーネルでは一致しない（vermagic に付く
+RANDSTRUCT_PLUGIN_<ハッシュ> のハッシュは生成ヘッダーにあり、.config からは分からない）。
 
 どれか 1 つでも失敗すれば終了コード 1。結果は --json に機械可読な形で書き出す。
 外部ライブラリは使わない。
@@ -39,7 +49,7 @@ class ElfError(Exception):
 
 
 def read_elf(data):
-    """ELF の基本情報、セクション、.modinfo、未解決シンボルを返す。"""
+    """ELF の基本情報、セクション、.modinfo、未解決シンボル（GLOBAL と weak）を返す。"""
     if len(data) < 64 or data[:4] != b"\x7fELF":
         raise ElfError("not an ELF file")
     ei_class, ei_data = data[4], data[5]
@@ -95,7 +105,7 @@ def read_elf(data):
     # （.gnu.linkonce.this_module）の name フィールドにだけ入る
     this_module = blob(by_name[".gnu.linkonce.this_module"]) if ".gnu.linkonce.this_module" in by_name else b""
 
-    undefined = set()
+    undefined, weak_undefined = set(), set()
     symtab = next((s for s in sections if s["type"] == 2), None)  # SHT_SYMTAB
     if symtab is not None:
         strtab = blob(sections[symtab["link"]])
@@ -111,7 +121,7 @@ def read_elf(data):
             if st_shndx == 0 and st_name != 0 and bind in (1, 2):  # SHN_UNDEF, GLOBAL/WEAK
                 name = cstr(strtab, st_name)
                 if name and not name.startswith("__this_module"):
-                    undefined.add(name)
+                    (undefined if bind == 1 else weak_undefined).add(name)
 
     return {
         "class": 64 if is64 else 32,
@@ -121,7 +131,9 @@ def read_elf(data):
         "sections": set(by_name),
         "modinfo": modinfo,
         "this_module": this_module,
+        "has_symtab": symtab is not None,
         "undefined": undefined,
+        "weak_undefined": weak_undefined,
     }
 
 
@@ -150,15 +162,12 @@ def expected_arch(cfg):
     return None
 
 
-# arch/x86/include/asm/module.h の MODULE_PROC_FAMILY（x86_64 で使われるもの）
-X86_PROC_FAMILY = [
-    ("CONFIG_MK8", "K8 "), ("CONFIG_MPSC", "P4SSE2 "), ("CONFIG_MCORE2", "CORE2 "),
-    ("CONFIG_MATOM", "ATOM "),
-]
-
-
 def expected_vermagic(release, cfg):
-    """include/linux/vermagic.h と同じ規則で vermagic を組み立てる。"""
+    """include/linux/vermagic.h と同じ規則で vermagic を組み立てる。
+
+    アーキテクチャ固有の MODULE_ARCH_VERMAGIC は付けない。x86_64 では空になる
+    （Linux 4.4 の arch/x86/include/asm/module.h）が、ほかのアーキテクチャには対応していない。
+    """
     v = release + " "
     if cfg.get("CONFIG_SMP") == "y":
         v += "SMP "
@@ -170,13 +179,6 @@ def expected_vermagic(release, cfg):
         v += "mod_unload "
     if cfg.get("CONFIG_MODVERSIONS") == "y":
         v += "modversions "
-    if cfg.get("CONFIG_X86") == "y":
-        for key, fam in X86_PROC_FAMILY:
-            if cfg.get(key) == "y":
-                v += fam
-                break
-        if cfg.get("CONFIG_GCC_PLUGIN_RANDSTRUCT") == "y":
-            v += "RANDSTRUCT_PLUGIN_" + cfg.get("CONFIG_GCC_PLUGIN_RANDSTRUCT_SEED", "") + " "
     return v
 
 
@@ -212,6 +214,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ko", required=True)
     ap.add_argument("--target", required=True, help="kernel.release, .config, Module.symvers を置いたディレクトリ")
+    ap.add_argument("--require-symvers", action="store_true", help="Module.symvers が無ければ失敗にする")
     ap.add_argument("--dsm", help="期待する DSM バージョン（build-info.json と照合）")
     ap.add_argument("--build-info", help="build-info.json")
     ap.add_argument("--json", help="結果を書き出す JSON")
@@ -240,6 +243,9 @@ def main(argv):
     check("target .config", cfg, "%d options" % len(cfg) if cfg else "missing")
     target.update({"kernel_release": release, "config_present": bool(cfg),
                    "symvers_present": os.path.isfile(symvers_path)})
+    if args.require_symvers:
+        check("Module.symvers", os.path.isfile(symvers_path),
+              "present" if os.path.isfile(symvers_path) else "missing")
 
     data = b""
     if check("module exists", os.path.isfile(args.ko), args.ko):
@@ -280,13 +286,20 @@ def main(argv):
             check("vermagic", False, "%r (target information missing)" % vm)
         if cfg.get("CONFIG_MODVERSIONS") == "y":
             check("__versions section", "__versions" in elf["sections"], "CONFIG_MODVERSIONS=y")
-        if os.path.isfile(symvers_path):
+        symbols_ok = check("symbol table", elf["has_symtab"] and elf["undefined"],
+                           "%d undefined global symbols" % len(elf["undefined"]) if elf["has_symtab"] else "no .symtab")
+        # 照合する対象が無いときは、照合の項目も JSON のキーも出さない（合格と読めてしまうため）
+        if symbols_ok and os.path.isfile(symvers_path):
             exported = read_symvers(symvers_path)
             missing = sorted(elf["undefined"] - exported)
-            check("undefined symbols exported by target kernel", not missing,
-                  "%d undefined, missing: %s" % (len(elf["undefined"]), ", ".join(missing[:20]) or "none"))
+            missing_weak = sorted(elf["weak_undefined"] - exported)
+            detail = "%d undefined, missing: %s" % (len(elf["undefined"]), ", ".join(missing[:20]) or "none")
+            if missing_weak:
+                detail += " (missing weak, allowed: %s)" % ", ".join(missing_weak[:20])
+            check("undefined symbols exported by target kernel", not missing, detail)
             result["undefined_symbols"] = len(elf["undefined"])
             result["missing_symbols"] = missing
+            result["missing_weak_symbols"] = missing_weak
 
     if args.build_info:
         try:
