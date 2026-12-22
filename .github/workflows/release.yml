@@ -62,9 +62,9 @@ jobs:
             cid="$(docker create "${img}")"
             docker cp "${cid}:/build_env${ksrc}/include/config/kernel.release" "target/${t}/kernel.release"
             docker cp "${cid}:/build_env${ksrc}/.config" "target/${t}/.config"
-            docker cp "${cid}:/build_env${ksrc}/Module.symvers" "target/${t}/Module.symvers" || true
+            docker cp "${cid}:/build_env${ksrc}/Module.symvers" "target/${t}/Module.symvers"
             docker rm -f "${cid}" > /dev/null
-            python3 -I tools/check-module.py --ko "out/${t}/px4_drv.ko" --target "target/${t}" --dsm "${dsm}" \
+            python3 -I tools/check-module.py --ko "out/${t}/px4_drv.ko" --target "target/${t}" --require-symvers --dsm "${dsm}" \
               --build-info "out/${t}/build-info.json" --json "out/${t}/module-check.json"
             cp "out/${t}/px4_drv.ko" "dist/px4_drv-${t}.ko"
             cp "out/${t}/build-info.json" "dist/build-info-${t}.json"
