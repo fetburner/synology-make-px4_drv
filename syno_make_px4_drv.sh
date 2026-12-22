@@ -68,6 +68,11 @@ DSM_VER="${DSM_VER:-}"
 DSM_PLATFORM="${DSM_PLATFORM:-unknown}"
 TOOLKIT_IMAGE="${TOOLKIT_IMAGE:-unknown}"
 BASE_IMAGE="${BASE_IMAGE:-unknown}"
+# Toolkit の取得元ファイルの記録（任意）。fetch-toolkit.sh が書き出す、1 行 1 ファイルの
+#   "<sha256>  <name>  verified"    SHA256SUMS と一致した
+#   "<sha256>  <name>  unverified"  SHA256SUMS に載っていなかった（TOOLKIT_ALLOW_UNPINNED=1 のビルド）
+# 形式に合わない行があれば失敗する。未指定（従来の Dockerfile）なら build-info.json では null / [] にする。
+TOOLKIT_FILES="${TOOLKIT_FILES:-}"
 REPO_SHA="${REPO_SHA:-unknown}"
 
 export CROSS_COMPILE="${CROSS_COMPILE:-/usr/local/x86_64-pc-linux-gnu/bin/x86_64-pc-linux-gnu-}"
@@ -305,7 +310,7 @@ EOF
 }
 
 build_module() {
-	local kernel_release="" compiler_version vermagic ko_sha256
+	local kernel_release="" compiler_version vermagic ko_sha256 toolkit_files_json="[]" toolkit_verified_json=null sep="" sum name status extra verified all_verified=true
 
 	step "build px4_drv.ko for DSM ${DSM_VER} (${DSM_PLATFORM})"
 	rm -rf -- "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/driver" "${BUILD_ENV_ROOT}${CHROOT_SRC_DIR}/include"
@@ -341,6 +346,27 @@ build_module() {
 
 	ko_sha256="$(sha256_of "${STAGE_DIR}/px4_drv.ko")"
 
+	if [ -n "${TOOLKIT_FILES}" ]; then
+		[ -s "${TOOLKIT_FILES}" ] || die "toolkit file list not found: ${TOOLKIT_FILES}"
+		toolkit_files_json="["
+		while read -r sum name status extra || [ -n "${sum}" ]; do
+			[ -n "${sum}" ] || continue
+			[[ "${sum}" =~ ^[0-9a-f]{64}$ ]] || die "malformed SHA-256 in ${TOOLKIT_FILES}: '${sum}'"
+			[[ "${name}" =~ ^[A-Za-z0-9._+-]+$ ]] || die "malformed file name in ${TOOLKIT_FILES}: '${name}'"
+			[ -z "${extra}" ] || die "unexpected extra fields in ${TOOLKIT_FILES}: '${name}'"
+			case "${status}" in
+				verified) verified=true ;;
+				unverified) verified=false; all_verified=false ;;
+				*) die "malformed status for ${name} in ${TOOLKIT_FILES} (expected verified or unverified): '${status}'" ;;
+			esac
+			toolkit_files_json+="${sep}{\"name\": \"${name}\", \"sha256\": \"${sum}\", \"verified\": ${verified}}"
+			sep=", "
+		done < "${TOOLKIT_FILES}"
+		[ -n "${sep}" ] || die "no toolkit files listed in ${TOOLKIT_FILES}"
+		toolkit_files_json+="]"
+		toolkit_verified_json="${all_verified}"
+	fi
+
 	cat > "${STAGE_DIR}/build-info.json" <<EOF
 {
   "schema": 1,
@@ -348,6 +374,8 @@ build_module() {
   "dsm_version": "$(json_escape "${DSM_VER}")",
   "platform": "$(json_escape "${DSM_PLATFORM}")",
   "toolkit_image": "$(json_escape "${TOOLKIT_IMAGE}")",
+  "toolkit_files": ${toolkit_files_json},
+  "toolkit_verified": ${toolkit_verified_json},
   "base_image": "$(json_escape "${BASE_IMAGE}")",
   "kernel_release": "$(json_escape "${kernel_release}")",
   "ksrc": "$(json_escape "${KSRC}")",
