@@ -182,9 +182,13 @@ docker build -t syno-make-px4_drv:compare --build-arg PX4DRV_REF=[コミットSH
 bash tests/test_syno_make_px4_drv.sh
 bash tests/test_check_no_firmware.sh
 bash tests/test_fetch_toolkit.sh
+python3 -I tests/test_check_module.py
+python3 -I tests/test_ts_check.py
+bash tests/test_nas_measure.sh
 ```
 ツールチェインやネットワークを使わずに、モードごとに各段階の失敗が非ゼロ終了になり、前回の成果物を成功と誤認しないことを確認します。
 `test_fetch_toolkit.sh` は Toolkit の取得・照合・キャッシュ・再試行を、`file://` とローカルの HTTP サーバーで確かめます。
+`test_ts_check.py` と `test_nas_measure.sh` は、実機確認（[docs/hardware-check.md](docs/hardware-check.md)）で使う TS の集計と測定スクリプトを、合成した TS と模擬の `dmesg`・録画コマンドで確かめます。
 PLEX の実データや抽出済みファームウェアはテストに含めていません。
 
 ### CI でのモジュール検査

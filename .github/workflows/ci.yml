@@ -39,6 +39,8 @@ jobs:
         run: |
           bash tests/test_release.sh
           python3 -I tests/test_release_tools.py
+      - name: measurement script tests
+        run: bash tests/test_nas_measure.sh
       - name: toolkit fetch tests
         run: bash tests/test_fetch_toolkit.sh
 
