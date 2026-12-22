@@ -93,7 +93,8 @@ echo $?
 
 リリースは `v` で始まるタグを push すると `.github/workflows/release.yml` が作ります。
 全対象のビルドとモジュール検査、配布物の検査（ソース一式の欠落や禁止ファイルの混入）、ソース一式だけからの再ビルドと vermagic の照合がすべて通った場合だけ、全ファイルをそろえて公開します。
-PR と手動実行では同じ検査だけを行い、公開はしません。
+PR と手動実行では同じ検査だけを行い、公開はしません。このときジョブ間で受け渡す artifact には `.ko` を入れません（`build-info` などの JSON とソース一式だけです）。
+同じタグの Release が公開済みか下書きで残っている場合は、上書きせずに失敗します。作り直すときは、その Release を消してからタグの実行をやり直してください。
 
 ## 確認状況（geminilake）
 | DSM | CI でのビルド | 実機での確認 |
@@ -218,6 +219,7 @@ DSM ごとに `build-info.json` と検査結果 `module-check.json` を artifact
 python3 -I tools/check-module.py --ko px4_drv.ko --target [kernel.release と .config（あれば Module.symvers も）を置いたディレクトリ] --dsm 7.4 --build-info build-info.json
 python3 -I tests/test_check_module.py
 bash tests/test_release.sh
+python3 -I tests/test_release_tools.py
 ```
 
 ### 配布物の検査

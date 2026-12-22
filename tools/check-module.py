@@ -192,6 +192,25 @@ def read_symvers(path):
     return syms
 
 
+def write_markdown(path, title, result, release):
+    lines = []
+    if title:
+        lines += ["### " + title, ""]
+    lines += [
+        "| 項目 | 結果 |",
+        "| --- | --- |",
+        "| CI での検査 | %s |" % ("PASS" if result["ok"] else "FAIL"),
+        "| 実機での確認 | 未確認（CI の検査ではロード可否や受信品質は確認できません） |",
+        "| カーネル | %s |" % (release or "?"),
+        "| vermagic | `%s` |" % result.get("vermagic", "?"),
+        "| px4_drv | `%s` |" % (result.get("px4_drv_commit") or "?"),
+        "",
+    ]
+    lines += ["- %s %s: %s" % ("✅" if c["ok"] else "❌", c["check"], c["detail"]) for c in result["checks"]]
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n\n")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ko", required=True)
@@ -201,6 +220,8 @@ def main(argv):
     ap.add_argument("--build-info", help="build-info.json")
     ap.add_argument("--json", help="結果を書き出す JSON")
     ap.add_argument("--min-size", type=int, default=MIN_SIZE)
+    ap.add_argument("--markdown", help="結果の表を Markdown で追記するファイル（GitHub Actions の $GITHUB_STEP_SUMMARY など）")
+    ap.add_argument("--title", default="", help="--markdown の見出し")
     args = ap.parse_args(argv)
 
     checks = []
@@ -288,6 +309,9 @@ def main(argv):
             check("build-info.json", False, str(e))
             info = None
         if info is not None:
+            commit = info.get("px4_drv", {}).get("commit") if isinstance(info.get("px4_drv"), dict) else None
+            if commit:
+                result["px4_drv_commit"] = commit
             if args.dsm:
                 check("build-info dsm_version", info.get("dsm_version") == args.dsm,
                       "%s (expected %s)" % (info.get("dsm_version"), args.dsm))
@@ -299,7 +323,11 @@ def main(argv):
             check("build-info sha256", ko_info.get("sha256") == sha, ko_info.get("sha256", ""))
 
     result["ok"] = all(c["ok"] for c in checks)
+    if args.markdown:
+        write_markdown(args.markdown, args.title, result, release)
     if args.json:
+        # ビルドが失敗して出力先が無くても、FAIL の結果を書き出せるようにする
+        os.makedirs(os.path.dirname(args.json) or ".", exist_ok=True)
         with open(args.json, "w") as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
             f.write("\n")

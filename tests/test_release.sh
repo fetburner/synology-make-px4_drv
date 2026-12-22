@@ -76,7 +76,8 @@ repack() {
 
 expect() {
 	local name="$1" want="$2" dist="$3"
-	if bash "${REPO_ROOT}/tools/check-release.sh" "${dist}" > "${TMP_ROOT}/log" 2>&1; then got=pass; else got=fail; fi
+	shift 3
+	if bash "${REPO_ROOT}/tools/check-release.sh" "$@" "${dist}" > "${TMP_ROOT}/log" 2>&1; then got=pass; else got=fail; fi
 	if [ "${got}" = "${want}" ]; then ok "${name}"; else ng "${name} (expected ${want}, got ${got})"; fi
 }
 
@@ -137,6 +138,17 @@ expect ko-differs-from-build-info fail "${D}"
 
 make_dist "${D}"; repack "${D}" "echo 0000000000000000000000000000000000000000 > px4_drv/UPSTREAM_COMMIT"
 expect commit-mismatch fail "${D}"
+
+# PR 用（.ko を公開しない）
+make_dist "${D}"; rm -f "${D}"/px4_drv-dsm*.ko; resum "${D}"
+expect without-modules pass "${D}" --without-modules
+expect build-info-without-ko fail "${D}"
+make_dist "${D}"
+expect without-modules-rejects-ko fail "${D}" --without-modules
+make_dist "${D}"; rm -f "${D}"/px4_drv-dsm*.ko; repack "${D}" "echo 0000000000000000000000000000000000000000 > px4_drv/UPSTREAM_COMMIT"
+expect without-modules-commit-mismatch fail "${D}" --without-modules
+make_dist "${D}"; rm -f "${D}"/px4_drv-dsm*.ko "${D}"/build-info-*.json; resum "${D}"
+expect without-modules-no-build-info fail "${D}" --without-modules
 
 make_dist "${D}"; rm -f "${D}"/*.ko; resum "${D}"
 expect no-module fail "${D}"

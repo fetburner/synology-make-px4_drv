@@ -2,17 +2,22 @@
 #
 # Release に載せるディレクトリを公開前に検査する。1 つでも問題があれば非ゼロで終了する。
 #
-#   tools/check-release.sh DIST_DIR
+#   tools/check-release.sh [--without-modules] DIST_DIR
 #
 # DIST_DIR に置くもの
 #   px4_drv-dsm<DSM>-<PLATFORM>.ko と build-info-dsm<DSM>-<PLATFORM>.json（対で必要）
 #   module-check-dsm<DSM>-<PLATFORM>.json（任意）
 #   px4_drv-synology-*-source.tar.gz（ちょうど 1 つ）
 #   SHA256SUMS（自身以外のすべてのファイル）
+#
+# --without-modules は、.ko を公開しない PR 用の検査。.ko が無いこと（あれば失敗）と、
+# build-info とソース一式の対応だけを確かめる（.ko と build-info の照合はビルド時の check-module.py が行う）。
 
 set -Eeuo pipefail
 
-[ $# -eq 1 ] || { sed -n '3,11p' "$0" >&2; exit 2; }
+without_modules=0
+if [ "${1:-}" = "--without-modules" ]; then without_modules=1; shift; fi
+[ $# -eq 1 ] || { sed -n '3,14p' "$0" >&2; exit 2; }
 dist="$1"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 errors=0
@@ -91,9 +96,32 @@ if [ -n "${src}" ]; then
 	fi
 fi
 
+# build-info とソース一式の対応（.ko の有無によらず確かめる）
+mapfile -t infos < <(find "${dist}" -maxdepth 1 -name 'build-info-dsm*-*.json' | sort)
+[ "${#infos[@]}" -gt 0 ] || fail "no build-info in release"
+for info in "${infos[@]}"; do
+	target="$(basename -- "${info}" .json)"; target="${target#build-info-}"
+	dsm="${target#dsm}"; dsm="${dsm%%-*}"; platform="${target#*-}"
+	[ "$(json_get "${info}" dsm_version)" = "${dsm}" ] || fail "build-info-${target}: dsm_version differs"
+	[ "$(json_get "${info}" platform)" = "${platform}" ] || fail "build-info-${target}: platform differs"
+	[ "$(json_get "${info}" px4_drv commit)" = "${upstream_commit}" ] || fail "build-info-${target}: px4_drv commit differs from the source bundle"
+	[ "$(json_get "${info}" repository_sha)" = "${repo_commit}" ] || fail "build-info-${target}: repository commit differs from the source bundle"
+	if [ -n "${src}" ] && [ ! -s "${src}/build-info/build-info-${target}.json" ]; then
+		fail "build-info-${target} is not in the source bundle"
+	fi
+	if [ "${without_modules}" -eq 0 ] && [ ! -s "${dist}/px4_drv-${target}.ko" ]; then
+		fail "build-info-${target} has no px4_drv-${target}.ko"
+	fi
+done
+
 # .ko と build-info の対応
 mapfile -t kos < <(find "${dist}" -maxdepth 1 -name 'px4_drv-dsm*-*.ko' | sort)
-[ "${#kos[@]}" -gt 0 ] || fail "no px4_drv .ko in release"
+if [ "${without_modules}" -eq 1 ]; then
+	[ "${#kos[@]}" -eq 0 ] || fail "--without-modules: the directory must not contain .ko files"
+	kos=()
+else
+	[ "${#kos[@]}" -gt 0 ] || fail "no px4_drv .ko in release"
+fi
 for ko in "${kos[@]}"; do
 	b="$(basename -- "${ko}" .ko)"
 	target="${b#px4_drv-}"
@@ -107,12 +135,7 @@ for ko in "${kos[@]}"; do
 	vm="$(tr '\0' '\n' < "${ko}" | sed -n 's/^vermagic=//p')"; vm="${vm%%$'\n'*}"
 	[ -n "${vm}" ] && [ "$(json_get "${info}" artifacts px4_drv.ko vermagic)" = "${vm}" ] \
 		|| fail "${b}: vermagic differs from build-info"
-	[ "$(json_get "${info}" px4_drv commit)" = "${upstream_commit}" ] || fail "${b}: px4_drv commit differs from the source bundle"
-	[ "$(json_get "${info}" repository_sha)" = "${repo_commit}" ] || fail "${b}: repository commit differs from the source bundle"
-	if [ -n "${src}" ] && [ ! -s "${src}/build-info/build-info-${target}.json" ]; then
-		fail "${b}: build-info is not in the source bundle"
-	fi
-	pass "${b}.ko matches its build-info and the source bundle"
+	pass "${b}.ko matches its build-info"
 done
 
 # チェックサム
