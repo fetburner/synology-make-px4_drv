@@ -203,6 +203,7 @@ def write_markdown(path, title, result, release):
         "| 実機での確認 | 未確認（CI の検査ではロード可否や受信品質は確認できません） |",
         "| カーネル | %s |" % (release or "?"),
         "| vermagic | `%s` |" % result.get("vermagic", "?"),
+        "| px4_drv | `%s` |" % (result.get("px4_drv_commit") or "?"),
         "",
     ]
     lines += ["- %s %s: %s" % ("✅" if c["ok"] else "❌", c["check"], c["detail"]) for c in result["checks"]]
@@ -308,6 +309,9 @@ def main(argv):
             check("build-info.json", False, str(e))
             info = None
         if info is not None:
+            commit = info.get("px4_drv", {}).get("commit") if isinstance(info.get("px4_drv"), dict) else None
+            if commit:
+                result["px4_drv_commit"] = commit
             if args.dsm:
                 check("build-info dsm_version", info.get("dsm_version") == args.dsm,
                       "%s (expected %s)" % (info.get("dsm_version"), args.dsm))
@@ -322,6 +326,8 @@ def main(argv):
     if args.markdown:
         write_markdown(args.markdown, args.title, result, release)
     if args.json:
+        # ビルドが失敗して出力先が無くても、FAIL の結果を書き出せるようにする
+        os.makedirs(os.path.dirname(args.json) or ".", exist_ok=True)
         with open(args.json, "w") as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
             f.write("\n")

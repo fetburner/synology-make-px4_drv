@@ -21,12 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ランナーに入っている ShellCheck を使う（collelog 由来の dsmsevenpkg・backlog は対象外）
       - name: shellcheck
-        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
-        with:
-          version: v0.12.0
-          # collelog 由来の既存スクリプト（このリポジトリのビルドでは使わない）は対象外
-          ignore_paths: dsmsevenpkg backlog
+        run: shellcheck syno_make_px4_drv.sh tools/*.sh tests/*.sh toolkit/*.sh
       - name: script tests
         run: bash tests/test_syno_make_px4_drv.sh
       - name: distribution check tests
@@ -60,8 +57,6 @@ jobs:
           build-args: REPO_SHA=${{ github.event.pull_request.head.sha || github.sha }}
           tags: syno-make-px4_drv:7.2-geminilake
           load: true
-          cache-from: type=gha,scope=legacy-7.2-geminilake
-          cache-to: type=gha,mode=max,scope=legacy-7.2-geminilake
       - name: build px4_drv.ko
         run: |
           mkdir -p out
@@ -149,7 +144,9 @@ jobs:
           assert info["toolkit_verified"] is True, info["toolkit_files"]
           print(info["kernel_release"], "|", info["artifacts"]["px4_drv.ko"]["vermagic"], "|", info["compiler"])
           PY
+      # ビルドが失敗しても FAIL の結果を Summary に出すため、取り消されない限り実行する
       - name: check module against target
+        if: ${{ !cancelled() }}
         run: |
           python3 -I tools/check-module.py --ko out/px4_drv.ko --target target --require-symvers \
             --dsm "${DSM}" --build-info out/build-info.json --json out/module-check.json \

@@ -99,6 +99,7 @@ def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMV
     if symvers is not None:
         open(os.path.join(target, "Module.symvers"), "w").write(symvers)
     info = {"dsm_version": "7.4", "ksrc": "/x/DSM-7.4/build", "kernel_release": "4.4.302+",
+            "px4_drv": {"commit": PX4DRV_COMMIT},
             "artifacts": {"px4_drv.ko": {"vermagic": info_vermagic, "sha256": hashlib.sha256(ko_bytes).hexdigest()}}}
     for k, v in (info_overrides or {}).items():
         info[k] = v
@@ -121,7 +122,8 @@ def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMV
               and not (SYMBOLS in absent and keys & set(result))
               and not (SYMBOLS in present and keys - set(result))
               and ("| CI での検査 | %s |" % ("FAIL" if expect_fail else "PASS")) in summary
-              and "実機での確認 | 未確認" in summary)
+              and "実機での確認 | 未確認" in summary
+              and (info_text is not None or ("| px4_drv | `%s` |" % PX4DRV_COMMIT) in summary))
     print("%s - %s (exit %d, expected %s)" % ("ok  " if passed else "FAIL", name, p.returncode,
                                               "fail" if expect_fail else "pass"))
     if not passed:
@@ -132,6 +134,7 @@ def run_case(tmp, name, ko=None, release="4.4.302+", config=CONFIG, symvers=SYMV
 
 
 SYMBOLS = "undefined symbols exported by target kernel"
+PX4DRV_COMMIT = "3b3c5bedf0eefd87885e1c511ede20057f86130a"
 MODVERSIONS_CONFIG = CONFIG.replace("# CONFIG_MODVERSIONS is not set", "CONFIG_MODVERSIONS=y")
 
 
@@ -195,6 +198,23 @@ def main():
         case("no-config", config=None, expect_fail={"target .config", "ELF architecture", "vermagic"})
         case("no-release", release=None,
              expect_fail={"target kernel.release", "vermagic", "build-info kernel_release"})
+        # ビルドが失敗して .ko も対象の情報も出力先も無いときも、FAIL の表と結果を書き出す
+        d = os.path.join(tmp, "nothing-built")
+        os.makedirs(d)
+        md = os.path.join(d, "summary.md")
+        out_json = os.path.join(d, "out", "module-check.json")
+        p = subprocess.run([sys.executable, "-I", CHECK, "--ko", os.path.join(d, "out", "px4_drv.ko"),
+                            "--target", os.path.join(d, "target"), "--require-symvers", "--dsm", "7.4",
+                            "--build-info", os.path.join(d, "out", "build-info.json"), "--json", out_json,
+                            "--markdown", md, "--title", "nothing-built"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        summary = open(md, encoding="utf-8").read() if os.path.exists(md) else ""
+        ok = (p.returncode == 1 and os.path.exists(out_json) and json.load(open(out_json))["ok"] is False
+              and "| CI での検査 | FAIL |" in summary and "Traceback" not in p.stdout)
+        print("%s - nothing-built (exit %d)" % ("ok  " if ok else "FAIL", p.returncode))
+        if not ok:
+            print(p.stdout)
+        results.append(ok)
     passed = sum(results)
     print("\n%d passed, %d failed" % (passed, len(results) - passed))
     return 0 if passed == len(results) else 1
